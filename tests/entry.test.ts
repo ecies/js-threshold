@@ -7,6 +7,19 @@ import { combine, decryptShare, encrypt, ThresholdError } from "../src";
 const fromHex = (hex: string) =>
   Uint8Array.from(hex.match(/../g) ?? [], (byte) => Number.parseInt(byte, 16));
 
+// es2021's lib types neither resizable buffers nor transfer()
+type Resizable = ArrayBuffer & { resize(byteLength: number): void };
+const ResizableBuffer = ArrayBuffer as unknown as new (
+  byteLength: number,
+  options: { maxByteLength: number }
+) => Resizable;
+const resizableView = (bytes: Uint8Array) => {
+  const buffer = new ResizableBuffer(bytes.length, { maxByteLength: bytes.length });
+  const view = new Uint8Array(buffer, 0, bytes.length);
+  view.set(bytes);
+  return { buffer, view };
+};
+
 const HOLDERS = {
   secp256k1: [
     [
@@ -58,6 +71,33 @@ describe("the package entry", () => {
         expect(await combine(envelope, shares, { aad })).toEqual(plaintext);
       });
     }
+  }
+
+  for (const symmetricAlgorithm of ["aes-256-gcm", "xchacha20"] as const) {
+    const holders = HOLDERS.x25519;
+    const recipients = () => holders.map(([, pk]) => fromHex(pk));
+    const config = { ellipticCurve: "x25519", symmetricAlgorithm } as const;
+
+    it(`seals a view into a resizable buffer with ${symmetricAlgorithm}`, async () => {
+      const plaintext = new TextEncoder().encode("hello");
+      const envelope = await encrypt(recipients(), 2, resizableView(plaintext).view, {
+        config,
+      });
+      const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
+
+      expect(await combine(envelope, shares)).toEqual(plaintext);
+    });
+
+    // any error: the message comes from @ecies/ciphers or noble, and differs by engine
+    it(`refuses a plaintext whose buffer shrank below it, or was detached, with ${symmetricAlgorithm}`, async () => {
+      const shrunk = resizableView(new TextEncoder().encode("hello"));
+      shrunk.buffer.resize(0);
+      await expect(encrypt(recipients(), 2, shrunk.view, { config })).rejects.toThrow();
+
+      const detached = new TextEncoder().encode("hello");
+      (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+      await expect(encrypt(recipients(), 2, detached, { config })).rejects.toThrow();
+    });
   }
 
   it("throws a ThresholdError with a code", async () => {
