@@ -232,13 +232,13 @@ Errors are named after the conditions below. An implementation can report them i
 `aad` defaults to empty, and `config` to eciesjs's default `Config`, which is suite `0x01`.
 
 1. **Validate the inputs.** Map `config` to a suite and check 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
-2. **Split the data key.** Draw `dk`, then split it into N shares with threshold K.
+2. **Draw the random values.** Draw `dk` and split it into N shares with threshold K. Then draw each wrap's `e` and nonce, and the content's nonce. An implementation can instead draw each value where it's used.
 3. **Build the prelude.** Compute `keyCheck`, each fingerprint and commitment, then the prelude.
 4. **Wrap the shares.** Wrap each share with its `wrapAD_i`, then append the wrapped shares to make the header.
-5. **Encrypt the content.** Draw the nonce and encrypt the plaintext with `contentKey`.
+5. **Encrypt the content** with `contentKey` and its nonce.
 6. **Return** `header ‖ nonce ‖ tag ‖ ciphertext`.
 
-On every path, success or failure, zero `dk`, `contentKey` and the shares, as far as the platform allows.
+On every path, success or failure, zero `dk`, `contentKey`, the shares, and each wrap's `e` and `k`, as far as the platform allows.
 
 ### Parsing an envelope
 
