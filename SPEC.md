@@ -176,7 +176,7 @@ The point encodings depend on the curve:
 **Unwrapping:** the recipient reads `E` and checks it, re-encodes it as `S`, computes `Z` with its own secret key (`sk·E`, `X25519(sk, E)` or `[s]·E`), derives `k` and decrypts with the same `wrapAD_i`.
 
 - **The check:** `E` must be a valid public key on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)). On secp256k1 it must also be in the suite's "Ephemeral key" form: `0x04` and 64 bytes, or `0x02` or `0x03` and 32 bytes. An honest encryptor's `E` always passes.
-- **Why, on ed25519:** eciesjs 0.5 checks only that `E` decodes to a point on the curve.
+- **Why, on ed25519:** an ECIES library may check only that `E` decodes to a point on the curve, as eciesjs 0.5.0 does. eciesjs 0.5.1 also refuses the points below.
   - **The identity point** as `E` gives the identity as `Z` whatever the secret key, so anyone can unwrap that share. Its holder's `decryptShare` still succeeds and shows nothing wrong.
   - **A point outside the prime-order subgroup,** `[r]·B + T` with `T` of order 8, makes `Z` depend on how `s` was reduced. Reduced modulo the group order, as above, `s mod 8` depends on ⌊clamped / group order⌋, which is 3 to 7. So whether unwrapping succeeds reveals about 2 bits of the holder's secret scalar to anyone who can send them envelopes and see which open. An implementation that multiplies by the clamped scalar unreduced gets a different `Z` instead.
   - In the prime-order subgroup, both scalars give the same `Z`, and it reveals nothing.
