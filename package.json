@@ -39,6 +39,7 @@
   "scripts": {
     "check": "biome check",
     "check:fix": "biome check --fix",
+    "check:types": "tsc -p tsconfig.test.json",
     "build": "tsc",
     "test": "vitest",
     "test:browser": "node ./scripts/gen-browser-tests.mjs && cd tests-browser && pnpm test"

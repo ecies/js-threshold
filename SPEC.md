@@ -270,7 +270,7 @@ On every path, zero the unwrapped share's copies that aren't returned, as far as
 
 `aad` defaults to empty.
 
-A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error lists every failing position, in order.
+A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
 
 1. **Parse** the envelope.
 2. **Check the shape.** Each share must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
@@ -334,9 +334,18 @@ On every path, success or failure, zero `dk`, `contentKey` and the share copies,
 
 ## Test vectors
 
-The implementation adds two kinds of vectors under `vectors/`:
+`vectors/v1.json` holds the vectors for version 1. Byte strings are lowercase hex, and `suite` is the suite id as a number.
 
-- known-answer vectors: secret keys, an envelope and `aad`, giving each holder's share and the plaintext;
-- byte-exact vectors that build an envelope from a fixed data key, shares, wrapped shares and nonce.
+- **`envelopes`:** each vector gives the `recipients` (each one's `secretKey`, and `publicKey` as `pk*`), K as `threshold`, `plaintext` and `aad`, and the values `encrypt` draws at step 2:
+  - `dataKey` is `dk`, and `shares` are the 33-byte `share_i`, in recipient order.
+  - `wraps` gives each wrap's secret key `e` (`ephemeralKey`) and nonce, in recipient order. `contentNonce` is the content's nonce.
+  - From these, `encrypt` must give `envelope` byte for byte. Each holder's `decryptShare` must give its entry in `decryptedShares`, in the [share format](#share-format), and `combine` opens the envelope with any K of them.
+  - Every suite has a 2-of-3 vector with a plaintext and `aad`. On each curve, one suite also has a 2-of-2 vector with both empty, and another a 3-of-5 vector with a plaintext.
+- **`failures`:** each vector gives an `operation`, its inputs, and the `error` it must fail with.
+  - `decryptShare` takes `secretKey` and `envelope`. `combine` takes `envelope`, `shares` and `aad`. A share error also gives the `positions` it must list.
+  - Every error code appears. Where an input fails more than one check, the error is the first in the procedure's order.
+  - Some vectors put an invalid `E` in a wrapped share, and seal the share under the key that [Unwrapping](#wrapped-shares) would derive from that `E` and the recipient's secret key. They take `S` as `E`'s bytes as given, X25519 as masking bit 255, and ed25519's `s` as reduced modulo the group order.
+  - An implementation that derives the key this way, but checks `E` neither in its own code nor in its ECIES library, unwraps the share instead of failing. For one that derives it another way, some of these vectors fail at decryption without the check too, so passing them doesn't show that `E` is checked.
+- **The generator:** `tests/helpers/vectors.ts` builds the file from a fixed seed, by the steps in this document rather than with this implementation's code. The test suite checks the implementation against the file, and that the generator still writes it unchanged.
 
-Implementations in other languages check themselves against both.
+Implementations in other languages check themselves against both lists.
