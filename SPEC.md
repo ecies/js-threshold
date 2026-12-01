@@ -227,18 +227,20 @@ offset  size  field
 
 Errors are named after the conditions below. An implementation can report them in its own way, for example as error classes.
 
+The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty.
+
 ### encrypt(recipients, K, plaintext, aad, config)
 
 `aad` defaults to empty, and `config` to eciesjs's default `Config`, which is suite `0x01`.
 
 1. **Validate the inputs.** Map `config` to a suite and check 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
-2. **Split the data key.** Draw `dk`, then split it into N shares with threshold K.
+2. **Draw the random values.** Draw `dk` and split it into N shares with threshold K. Then draw each wrap's `e` and nonce, and the content's nonce. An implementation can instead draw each value where it's used.
 3. **Build the prelude.** Compute `keyCheck`, each fingerprint and commitment, then the prelude.
 4. **Wrap the shares.** Wrap each share with its `wrapAD_i`, then append the wrapped shares to make the header.
-5. **Encrypt the content.** Draw the nonce and encrypt the plaintext with `contentKey`.
+5. **Encrypt the content** with `contentKey` and its nonce. If `plaintext` or `aad` isn't a byte string, or can't be read in full: `InvalidArgument`.
 6. **Return** `header ‖ nonce ‖ tag ‖ ciphertext`.
 
-On every path, success or failure, zero `dk`, `contentKey` and the shares, as far as the platform allows.
+On every path, success or failure, zero `dk`, `contentKey`, the shares, and each wrap's `e` and `k`, as far as the platform allows.
 
 ### Parsing an envelope
 
@@ -281,7 +283,7 @@ A share's position `p` is its place in the `shares` argument. Each step checks e
 9. **Interpolate.** Find `dk` from the first K shares, in position order.
 10. **Check the key.** Compare `keyCheck(dk)` with the stored key check, in constant time. If they differ: `InconsistentShares`.
 11. **Check the remaining shares.** Every share after the first K must lie on the same polynomials. Otherwise: `InconsistentShares`.
-12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If that fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
+12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If `aad` isn't a byte string, or can't be read in full: `InvalidArgument`. If decryption fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
 13. **Return** the plaintext.
 
 On every path, success or failure, zero `dk`, `contentKey` and the share copies, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.

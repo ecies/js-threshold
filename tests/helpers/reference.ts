@@ -90,10 +90,9 @@ export interface Ephemeral {
   readonly Z: Uint8Array;
 }
 
-/** E, S and Z for a fresh ephemeral key e and the recipient's key pk. */
-export function freshEphemeral(suite: Suite, pk: Uint8Array): Ephemeral {
+/** E, S and Z for the ephemeral secret key e and the recipient's key pk. */
+export function ephemeralOf(suite: Suite, e: Uint8Array, pk: Uint8Array): Ephemeral {
   if (suite.ellipticCurve === "secp256k1") {
-    const e = secp256k1.utils.randomSecretKey();
     return {
       E: secp256k1.getPublicKey(e, suite.isEphemeralKeyCompressed),
       S: secp256k1.getPublicKey(e, suite.isHkdfKeyCompressed),
@@ -101,13 +100,17 @@ export function freshEphemeral(suite: Suite, pk: Uint8Array): Ephemeral {
     };
   }
   if (suite.ellipticCurve === "x25519") {
-    const e = x25519.utils.randomSecretKey();
     const E = x25519.getPublicKey(e);
     return { E, S: E, Z: x25519.getSharedSecret(e, pk) };
   }
-  const e = ed25519.utils.randomSecretKey();
   const E = ed25519.getPublicKey(e);
   return { E, S: E, Z: ed25519.Point.fromBytes(pk).multiply(ed25519Scalar(e)).toBytes() };
+}
+
+/** E, S and Z for a fresh ephemeral key e and the recipient's key pk. */
+export function freshEphemeral(suite: Suite, pk: Uint8Array): Ephemeral {
+  const curves = { secp256k1, x25519, ed25519 };
+  return ephemeralOf(suite, curves[suite.ellipticCurve].utils.randomSecretKey(), pk);
 }
 
 /** wrapped_i = E ‖ nonce ‖ tag ‖ ct, with k = HKDF(S ‖ Z) and AD = wrapAD_i. */
@@ -116,10 +119,10 @@ export function wrap(
   { E, S, Z }: Ephemeral,
   i: number,
   prelude: Uint8Array,
-  share: Uint8Array
+  share: Uint8Array,
+  nonce: Uint8Array = randomBytes(suite.nonceLength)
 ): Uint8Array {
   const k = kdf(concat(S, Z), EMPTY);
-  const nonce = randomBytes(suite.nonceLength);
   return concat(E, nonce, seal(suite, k, nonce, wrapAD(i, prelude), share));
 }
 
@@ -138,6 +141,10 @@ export interface Build {
   readonly committed?: readonly Uint8Array[];
   /** E, S and Z per recipient; by default fresh ones */
   readonly ephemerals?: readonly (Ephemeral | undefined)[];
+  /** each wrap's nonce; random by default */
+  readonly wrapNonces?: readonly Uint8Array[];
+  /** the content's nonce; random by default */
+  readonly contentNonce?: Uint8Array;
 }
 
 /** An envelope laid out as SPEC.md's encrypt builds it, from whatever parts the test chose. */
@@ -158,10 +165,10 @@ export async function build(b: Build): Promise<Uint8Array> {
   );
   const wrapped = shares.map((share, i) => {
     const ephemeral = b.ephemerals?.[i] ?? freshEphemeral(suite, recipients[i]);
-    return wrap(suite, ephemeral, i, prelude, share);
+    return wrap(suite, ephemeral, i, prelude, share, b.wrapNonces?.[i]);
   });
   const header = concat(prelude, ...wrapped);
-  const nonce = randomBytes(suite.nonceLength);
+  const nonce = b.contentNonce ?? randomBytes(suite.nonceLength);
   const ad = concat(header, b.aad ?? EMPTY);
   return concat(header, nonce, seal(suite, contentKey(dataKey), nonce, ad, b.plaintext));
 }

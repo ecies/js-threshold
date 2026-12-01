@@ -2,14 +2,14 @@ import { concatBytes, randomBytes } from "@noble/hashes/utils";
 import { Config } from "eciesjs/config";
 import { split } from "shamir-secret-sharing";
 
-import { aeadEncrypt } from "./aead";
 import { allDistinct } from "./bytes";
+import { sealContent } from "./content";
 import { encodePrelude } from "./envelope";
 import { ThresholdError } from "./errors";
-import { commitment, contentKey, fingerprint, keyCheck, wrapAD } from "./hashes";
+import { commitment, fingerprint, keyCheck, wrapAD } from "./hashes";
 import { canonicalPublicKey } from "./keys";
-import { type SuiteConfig, suiteFor } from "./suites";
-import { wrapShare } from "./wrap";
+import { type Suite, type SuiteConfig, suiteFor } from "./suites";
+import { drawWrap, type WrapDraw, wrapShare } from "./wrap";
 
 const MAX_RECIPIENTS = 255;
 const DATA_KEY_LENGTH = 32;
@@ -29,6 +29,65 @@ export interface EncryptOptions {
  * Recipient i, in this order, gets the share at index i.
  */
 export async function encrypt(
+  recipients: readonly Uint8Array[],
+  threshold: number,
+  plaintext: Uint8Array,
+  options: EncryptOptions = {}
+): Promise<Uint8Array> {
+  return encryptWith(randomDraws, recipients, threshold, plaintext, options);
+}
+
+/**
+ * Every random value `encrypt` uses. The data key, the shares and the ephemeral keys are
+ * secret, and `encryptWith` zeroes them.
+ */
+export interface Draws {
+  readonly dataKey: Uint8Array;
+  /** the data key's N shares with threshold K, one per recipient, in order */
+  readonly shares: readonly Uint8Array[];
+  /** each recipient's wrap, in order */
+  readonly wraps: readonly WrapDraw[];
+  readonly contentNonce: Uint8Array;
+}
+
+/** Where `encrypt`'s random values come from, once its inputs are valid. */
+export type Draw = (suite: Suite, n: number, threshold: number) => Promise<Draws>;
+
+// If the random generator fails partway, this zeroes the secret values drawn so far. Once
+// they're all drawn, seal zeroes them.
+const randomDraws: Draw = async (suite, n, threshold) => {
+  const dataKey = randomBytes(DATA_KEY_LENGTH);
+  const shares: Uint8Array[] = [];
+  const wraps: WrapDraw[] = [];
+  try {
+    shares.push(...(await split(dataKey, n, threshold)));
+    for (let i = 0; i < n; i++) {
+      wraps.push(drawWrap(suite));
+    }
+    return { dataKey, shares, wraps, contentNonce: randomBytes(suite.nonceLength) };
+  } catch (e) {
+    zeroSecrets({ dataKey, shares, wraps });
+    throw e;
+  }
+};
+
+// the data key, the shares and the ephemeral keys
+function zeroSecrets(draws: Pick<Draws, "dataKey" | "shares" | "wraps">): void {
+  draws.dataKey.fill(0);
+  for (const share of draws.shares) {
+    share.fill(0);
+  }
+  for (const wrap of draws.wraps) {
+    wrap.ephemeral.secret.fill(0);
+  }
+}
+
+/**
+ * `encrypt`, with its random values from `draw`. Tests pass fixed ones to pin the bytes; the
+ * package exports only `encrypt`.
+ */
+export async function encryptWith(
+  draw: Draw,
   recipients: readonly Uint8Array[],
   threshold: number,
   plaintext: Uint8Array,
@@ -63,11 +122,25 @@ export async function encrypt(
     );
   }
 
-  const dataKey = randomBytes(DATA_KEY_LENGTH);
-  let shares: Uint8Array[] = [];
-  let key: Uint8Array | undefined;
+  // read before anything is drawn, so a getter that throws leaves nothing to zero. Its bytes
+  // are checked where they're read.
+  const aad = options.aad ?? new Uint8Array();
+  const draws = await draw(suite, n, threshold);
+  return seal(suite, threshold, keys, draws, plaintext, aad);
+}
+
+// SPEC.md's steps 3 to 6, from valid inputs and the draws. It zeroes the secret draws on every
+// path, success or failure.
+function seal(
+  suite: Suite,
+  threshold: number,
+  keys: readonly Uint8Array[],
+  draws: Draws,
+  plaintext: Uint8Array,
+  aad: Uint8Array
+): Uint8Array {
+  const { dataKey, shares, wraps, contentNonce } = draws;
   try {
-    shares = await split(dataKey, n, threshold);
     const prelude = encodePrelude({
       suite,
       threshold,
@@ -78,19 +151,14 @@ export async function encrypt(
       })),
     });
     const wrapped = shares.map((share, i) =>
-      wrapShare(suite, keys[i], share, wrapAD(i, prelude))
+      wrapShare(suite, keys[i], share, wrapAD(i, prelude), wraps[i])
     );
     const header = concatBytes(prelude, ...wrapped);
-
-    key = contentKey(dataKey);
-    const nonce = randomBytes(suite.nonceLength);
-    const ad = concatBytes(header, options.aad ?? new Uint8Array());
-    return concatBytes(header, nonce, aeadEncrypt(suite, key, nonce, ad, plaintext));
+    return concatBytes(
+      header,
+      sealContent(suite, dataKey, contentNonce, header, aad, plaintext)
+    );
   } finally {
-    dataKey.fill(0);
-    key?.fill(0);
-    for (const share of shares) {
-      share.fill(0);
-    }
+    zeroSecrets(draws);
   }
 }

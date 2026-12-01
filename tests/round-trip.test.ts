@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { runInNewContext } from "node:vm";
 import { Config, ECIES_CONFIG } from "eciesjs/config";
 import { describe, expect, it } from "vitest";
 
@@ -146,6 +147,40 @@ describe("encrypt, decryptShare and combine", () => {
 
     const input = [view(shares[0]), view(shares[2])];
     expect(await combine(view(envelope), input, { aad })).toEqual(PLAINTEXT);
+  });
+
+  it("take a plaintext and aad from a Uint8Array subclass, another realm, or a SharedArrayBuffer", async () => {
+    class Bytes extends Uint8Array {}
+    const kinds: Record<string, (bytes: Uint8Array) => Uint8Array> = {
+      "a subclass": (bytes) => Bytes.from(bytes),
+      "another realm": (bytes) =>
+        runInNewContext("Uint8Array.from(source)", { source: bytes }) as Uint8Array,
+      "a SharedArrayBuffer": (bytes) => {
+        const shared = new Uint8Array(new SharedArrayBuffer(bytes.length));
+        shared.set(bytes);
+        return shared;
+      },
+    };
+    const holders = keyPairs("x25519", 2);
+    const config = { ellipticCurve: "x25519" } as const;
+    const aad = new TextEncoder().encode("prod/app.env");
+
+    const opened: Record<string, Uint8Array> = {};
+    for (const [kind, make] of Object.entries(kinds)) {
+      const envelope = await encrypt(
+        holders.map((h) => h.publicKey),
+        2,
+        make(PLAINTEXT),
+        { aad: make(aad), config }
+      );
+      const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
+      opened[kind] = await combine(envelope, shares, { aad: make(aad) });
+    }
+    expect(opened).toEqual({
+      "a subclass": PLAINTEXT,
+      "another realm": PLAINTEXT,
+      "a SharedArrayBuffer": PLAINTEXT,
+    });
   });
 
   it("leave their inputs as they were", async () => {

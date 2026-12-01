@@ -19,6 +19,46 @@ const resizableView = (bytes: Uint8Array) => {
   view.set(bytes);
   return { buffer, view };
 };
+const utf8 = (text: string) => new TextEncoder().encode(text);
+
+// arguments that untyped callers might pass as bytes; each call makes a new one
+const NOT_READABLE_BYTES: Record<string, () => Uint8Array> = {
+  "a string": () => "hello" as unknown as Uint8Array,
+  "a Uint16Array": () => new Uint16Array(3) as unknown as Uint8Array,
+  "a Uint16Array whose constructor claims to be Uint8Array": () =>
+    Object.defineProperty(new Uint16Array(3), "constructor", {
+      value: { name: "Uint8Array" },
+    }) as unknown as Uint8Array,
+  "a view whose buffer shrank below it": () => {
+    const { buffer, view } = resizableView(utf8("hello"));
+    buffer.resize(0);
+    return view;
+  },
+  "a view whose buffer was detached": () => {
+    const view = utf8("hello");
+    (view.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+    return view;
+  },
+};
+
+// the ThresholdError code `promise` rejects with, or what it did instead
+const outcomeOf = (promise: Promise<unknown>): Promise<string> =>
+  promise.then(
+    () => "resolved",
+    (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
+  );
+
+// each NOT_READABLE_BYTES case's outcome, by name
+const outcomesOf = async (call: (bytes: Uint8Array) => Promise<unknown>) => {
+  const outcomes: Record<string, string> = {};
+  for (const [name, make] of Object.entries(NOT_READABLE_BYTES)) {
+    outcomes[name] = await outcomeOf(call(make()));
+  }
+  return outcomes;
+};
+const ALL_INVALID_ARGUMENT = Object.fromEntries(
+  Object.keys(NOT_READABLE_BYTES).map((name) => [name, "InvalidArgument"])
+);
 
 const HOLDERS = {
   secp256k1: [
@@ -78,25 +118,77 @@ describe("the package entry", () => {
     const recipients = () => holders.map(([, pk]) => fromHex(pk));
     const config = { ellipticCurve: "x25519", symmetricAlgorithm } as const;
 
-    it(`seals a view into a resizable buffer with ${symmetricAlgorithm}`, async () => {
-      const plaintext = new TextEncoder().encode("hello");
+    const sharesOf = (envelope: Uint8Array) =>
+      holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
+
+    it(`seals and opens with views into resizable buffers, with ${symmetricAlgorithm}`, async () => {
+      const plaintext = utf8("hello");
       const envelope = await encrypt(recipients(), 2, resizableView(plaintext).view, {
+        aad: resizableView(utf8("label")).view,
         config,
       });
-      const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
 
-      expect(await combine(envelope, shares)).toEqual(plaintext);
+      const aad = resizableView(utf8("label")).view;
+      expect(await combine(envelope, sharesOf(envelope), { aad })).toEqual(plaintext);
     });
 
-    // any error: the message comes from @ecies/ciphers or noble, and differs by engine
-    it(`refuses a plaintext whose buffer shrank below it, or was detached, with ${symmetricAlgorithm}`, async () => {
-      const shrunk = resizableView(new TextEncoder().encode("hello"));
-      shrunk.buffer.resize(0);
-      await expect(encrypt(recipients(), 2, shrunk.view, { config })).rejects.toThrow();
+    it(`encrypt rejects a plaintext that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+      const outcomes = await outcomesOf((plaintext) =>
+        encrypt(recipients(), 2, plaintext, { config })
+      );
+      expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
+    });
 
-      const detached = new TextEncoder().encode("hello");
-      (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
-      await expect(encrypt(recipients(), 2, detached, { config })).rejects.toThrow();
+    it(`encrypt rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+      const outcomes = await outcomesOf((aad) =>
+        encrypt(recipients(), 2, utf8("hello"), { aad, config })
+      );
+      expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
+    });
+
+    it(`combine rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+      const envelope = await encrypt(recipients(), 2, utf8("hello"), {
+        aad: utf8("hello"),
+        config,
+      });
+      const shares = sharesOf(envelope);
+
+      const outcomes = await outcomesOf((aad) => combine(envelope, shares, { aad }));
+      expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
+    });
+
+    // encrypt and combine await before they read these bytes, so a caller can shrink the
+    // buffer after the call
+    it(`rejects a plaintext or aad whose buffer shrinks while the call runs, with ${symmetricAlgorithm}`, async () => {
+      const plaintext = resizableView(utf8("hello"));
+      const sealingPlaintext = encrypt(recipients(), 2, plaintext.view, { config });
+      plaintext.buffer.resize(0);
+
+      const aad = resizableView(utf8("label"));
+      const sealingAad = encrypt(recipients(), 2, utf8("hello"), {
+        aad: aad.view,
+        config,
+      });
+      aad.buffer.resize(0);
+
+      const envelope = await encrypt(recipients(), 2, utf8("hello"), {
+        aad: utf8("label"),
+        config,
+      });
+      const shares = sharesOf(envelope);
+      const openingAad = resizableView(utf8("label"));
+      const opening = combine(envelope, shares, { aad: openingAad.view });
+      openingAad.buffer.resize(0);
+
+      expect({
+        "encrypt's plaintext": await outcomeOf(sealingPlaintext),
+        "encrypt's aad": await outcomeOf(sealingAad),
+        "combine's aad": await outcomeOf(opening),
+      }).toEqual({
+        "encrypt's plaintext": "InvalidArgument",
+        "encrypt's aad": "InvalidArgument",
+        "combine's aad": "InvalidArgument",
+      });
     });
   }
 

@@ -1,12 +1,11 @@
 import { equalBytes } from "@noble/ciphers/utils";
-import { concatBytes } from "@noble/hashes/utils";
 import { combine as interpolate } from "shamir-secret-sharing";
 
-import { aeadDecrypt } from "./aead";
 import { SHAMIR_SHARE_LENGTH } from "./consts";
+import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
 import { type ErrorCode, ThresholdError } from "./errors";
-import { commitment, contentKey, envelopeId, keyCheck } from "./hashes";
+import { commitment, envelopeId, keyCheck } from "./hashes";
 import { decodeShare } from "./share";
 
 const X_OFFSET = SHAMIR_SHARE_LENGTH - 1;
@@ -77,7 +76,6 @@ export async function combine(
   // plain copies, since shamir-secret-sharing rejects a Buffer, and these get zeroed
   const copies = fields.map((f) => Uint8Array.from(f.share));
   let dataKey: Uint8Array | undefined;
-  let key: Uint8Array | undefined;
   try {
     dataKey = await interpolate(copies.slice(0, k));
     if (!equalBytes(keyCheck(dataKey), parsed.keyCheck)) {
@@ -101,21 +99,22 @@ export async function combine(
       }
     }
 
-    key = contentKey(dataKey);
-    const { content, suite } = parsed;
-    const nonce = content.subarray(0, suite.nonceLength);
-    const ad = concatBytes(parsed.header, options.aad ?? new Uint8Array());
-    try {
-      return aeadDecrypt(suite, key, nonce, ad, content.subarray(suite.nonceLength));
-    } catch {
+    const plaintext = openContent(
+      parsed.suite,
+      dataKey,
+      parsed.header,
+      options.aad ?? new Uint8Array(),
+      parsed.content
+    );
+    if (plaintext === undefined) {
       throw new ThresholdError(
         "DecryptionFailed",
         "the content doesn't decrypt: the aad is wrong or the envelope was altered"
       );
     }
+    return plaintext;
   } finally {
     dataKey?.fill(0);
-    key?.fill(0);
     for (const copy of copies) {
       copy.fill(0);
     }

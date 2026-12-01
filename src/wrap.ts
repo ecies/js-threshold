@@ -6,32 +6,53 @@ import { canonicalPublicKey } from "./keys";
 import { ephemeralKeyLength, type Suite } from "./suites";
 
 /**
- * Wraps a share to a recipient's valid public key with eciesjs's ECIES, adding `ad` as the
- * AEAD's associated data. Returns E ‖ nonce ‖ tag ‖ ciphertext (SPEC.md, "Wrapped shares").
+ * A wrap's random values: the ephemeral key e, on the suite's curve, and the AEAD's nonce.
+ * e is eciesjs's key, which computes its public key once, when it's made.
+ */
+export interface WrapDraw {
+  readonly ephemeral: PrivateKey;
+  readonly nonce: Uint8Array;
+}
+
+/** Zeroes the key it drew if the nonce's draw fails. */
+export function drawWrap(suite: Suite): WrapDraw {
+  const ephemeral = new PrivateKey(undefined, suite.ellipticCurve);
+  try {
+    return { ephemeral, nonce: randomBytes(suite.nonceLength) };
+  } catch (e) {
+    ephemeral.secret.fill(0);
+    throw e;
+  }
+}
+
+/**
+ * Wraps a share to a recipient's valid public key with eciesjs's ECIES, from the ephemeral
+ * key and nonce in `draw`, adding `ad` as the AEAD's associated data. Returns
+ * E ‖ nonce ‖ tag ‖ ciphertext (SPEC.md, "Wrapped shares"). The caller zeroes the ephemeral
+ * key's secret, which eciesjs keeps as is, not as a copy.
  */
 export function wrapShare(
   suite: Suite,
   recipient: Uint8Array,
   share: Uint8Array,
-  ad: Uint8Array
+  ad: Uint8Array,
+  draw: WrapDraw
 ): Uint8Array {
   const curve = suite.ellipticCurve;
-  const ephemeral = new PrivateKey(undefined, curve);
+  const ephemeral = draw.ephemeral;
   let key: Uint8Array | undefined;
   try {
     key = ephemeral.encapsulate(
       new PublicKey(recipient, curve),
       suite.isHkdfKeyCompressed
     );
-    const nonce = randomBytes(suite.nonceLength);
     return concatBytes(
       ephemeral.publicKey.toBytes(suite.isEphemeralKeyCompressed),
-      nonce,
-      aeadEncrypt(suite, key, nonce, ad, share)
+      draw.nonce,
+      aeadEncrypt(suite, key, draw.nonce, ad, share)
     );
   } finally {
     key?.fill(0);
-    ephemeral.secret.fill(0);
   }
 }
 

@@ -1,8 +1,12 @@
 import { ed25519 } from "@noble/curves/ed25519";
 import { secp256k1 } from "@noble/curves/secp256k1";
+import { randomBytes } from "@noble/hashes/utils";
+import { PrivateKey } from "eciesjs";
+import { split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
 import { decryptShare, encrypt, type SuiteConfig } from "../src";
+import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
@@ -179,5 +183,184 @@ describe("encrypt accepts", () => {
       expect(b.subarray(offset, offset + 32)).toEqual(a.subarray(offset, offset + 32));
     }
     expect(decryptShare(holders[1].secretKey, b)[33]).toBe(1);
+  });
+});
+
+describe("encrypt's random values", () => {
+  it("are fresh: no key check, commitment, ephemeral key or nonce repeats, within an envelope or across two", async () => {
+    // suite 0x11: a wrapped share is E (32) ‖ nonce (16) ‖ tag and ciphertext, 97 bytes in all
+    const recipients = keysOf("x25519", 2);
+    const config = { ellipticCurve: "x25519" } as const;
+    const prelude = 36 + 64 * 2;
+    const header = prelude + 97 * 2;
+    const labelled: [string, Uint8Array][] = [];
+    for (const e of [0, 1]) {
+      const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+      labelled.push([`envelope ${e}'s key check`, envelope.subarray(4, 36)]);
+      for (const i of [0, 1]) {
+        const entry = 36 + 64 * i;
+        const wrap = prelude + 97 * i;
+        labelled.push(
+          [`envelope ${e}'s commitment ${i}`, envelope.subarray(entry + 32, entry + 64)],
+          [`envelope ${e}'s E ${i}`, envelope.subarray(wrap, wrap + 32)],
+          [`envelope ${e}'s wrap nonce ${i}`, envelope.subarray(wrap + 32, wrap + 48)]
+        );
+      }
+      labelled.push([
+        `envelope ${e}'s content nonce`,
+        envelope.subarray(header, header + 16),
+      ]);
+    }
+
+    const seen = new Map<string, string>();
+    const repeats: string[] = [];
+    for (const [label, bytes] of labelled) {
+      const value = Buffer.from(bytes).toString("hex");
+      const first = seen.get(value);
+      if (first === undefined) {
+        seen.set(value, label);
+      } else {
+        repeats.push(`${label} repeats ${first}`);
+      }
+    }
+    expect(labelled).toHaveLength(16);
+    expect(repeats).toEqual([]);
+  });
+});
+
+describe("when the random generator fails", () => {
+  // The generator is a system boundary, so the test swaps in one that throws at a chosen
+  // call. On x25519, eciesjs draws each ephemeral key as 32 bytes, as encrypt draws the data
+  // key. split draws K − 1 bytes at a time and 255 once, and suite 0x11's nonces are 16
+  // bytes, so every 32-byte value drawn is the data key or an ephemeral key.
+  const recipients = keysOf("x25519", 3);
+  const config = { ellipticCurve: "x25519" } as const;
+  const source = globalThis.crypto;
+  const encryptFailingAt = async (failAt: number) => {
+    const drawn: Uint8Array[] = [];
+    const original = source.getRandomValues;
+    const fill = original.bind(source);
+    source.getRandomValues = (array) => {
+      if (drawn.length === failAt) {
+        throw new Error("no randomness");
+      }
+      drawn.push(array as unknown as Uint8Array);
+      return fill(array);
+    };
+    try {
+      const outcome = await encrypt(recipients, 2, PLAINTEXT, { config }).then(
+        () => "sealed",
+        (e: Error) => e.message
+      );
+      return {
+        outcome,
+        calls: drawn.length,
+        secrets: drawn.filter((value) => value.length === 32),
+      };
+    } finally {
+      source.getRandomValues = original;
+    }
+  };
+
+  it("encrypt zeroes the data key and the ephemeral keys drawn so far, at whichever call it fails", async () => {
+    const whole = await encryptFailingAt(Number.POSITIVE_INFINITY);
+    expect(whole.outcome).toBe("sealed");
+    expect(whole.secrets).toHaveLength(4);
+
+    const outcomes: string[] = [];
+    const expected: string[] = [];
+    // the first call draws the data key, so a failure there leaves nothing drawn
+    for (let failAt = 1; failAt < whole.calls; failAt++) {
+      const { outcome, secrets } = await encryptFailingAt(failAt);
+      const nonZero = secrets.filter((value) => value.some((byte) => byte !== 0));
+      outcomes.push(`call ${failAt}: ${outcome}, ${nonZero.length} left non-zero`);
+      expected.push(`call ${failAt}: no randomness, 0 left non-zero`);
+    }
+    expect(outcomes).toEqual(expected);
+  });
+
+  // split computes the shares rather than drawing them, so this test watches for 33-byte
+  // values being zeroed. The last call draws the content nonce, once every share exists.
+  it("encrypt zeroes the shares when it fails after split", async () => {
+    const whole = await encryptFailingAt(Number.POSITIVE_INFINITY);
+    const zeroFilled: Uint8Array[] = [];
+    const fill = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (
+      this: Uint8Array,
+      ...args: Parameters<typeof fill>
+    ) {
+      if (args.length === 1 && args[0] === 0) {
+        zeroFilled.push(this);
+      }
+      return fill.apply(this, args);
+    };
+    const failed = await encryptFailingAt(whole.calls - 1).finally(() => {
+      Uint8Array.prototype.fill = fill;
+    });
+
+    expect(failed.outcome).toBe("no randomness");
+    expect(zeroFilled.filter((value) => value.length === 33)).toHaveLength(3);
+  });
+});
+
+describe("encryptWith", () => {
+  const recipients = keysOf("secp256k1", 3);
+  const drawn = async (): Promise<Draws> => {
+    const dataKey = randomBytes(32);
+    return {
+      dataKey,
+      shares: await split(dataKey, 3, 2),
+      wraps: recipients.map(() => ({
+        ephemeral: new PrivateKey(undefined, "secp256k1"),
+        nonce: randomBytes(16),
+      })),
+      contentNonce: randomBytes(16),
+    };
+  };
+  const secretsOf = (d: Draws) => [
+    d.dataKey,
+    ...d.shares,
+    ...d.wraps.map((w) => w.ephemeral.secret),
+  ];
+  const zeroed = (values: Uint8Array[]) => values.map((v) => new Uint8Array(v.length));
+  const noncesOf = (d: Draws) => [...d.wraps.map((w) => w.nonce), d.contentNonce];
+
+  it("zeroes the data key, the shares and the ephemeral keys it's given, and leaves the nonces", async () => {
+    const draws = await drawn();
+    const nonces = structuredClone(noncesOf(draws));
+    await encryptWith(async () => draws, recipients, 2, PLAINTEXT);
+
+    expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
+    expect(noncesOf(draws)).toEqual(nonces);
+  });
+
+  it("zeroes them when it fails, too", async () => {
+    const draws = await drawn();
+    const detached = Uint8Array.from(PLAINTEXT);
+    (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+    await expect(
+      encryptWith(async () => draws, recipients, 2, detached)
+    ).rejects.toThrow();
+
+    expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
+  });
+
+  // so a getter that throws leaves no secret to zero
+  it("draws nothing when reading its options throws", async () => {
+    let draws = 0;
+    const draw = async () => {
+      draws++;
+      return drawn();
+    };
+    const options = {
+      get aad(): Uint8Array {
+        throw new Error("no aad");
+      },
+    };
+    await expect(encryptWith(draw, recipients, 2, PLAINTEXT, options)).rejects.toThrow(
+      "no aad"
+    );
+
+    expect(draws).toBe(0);
   });
 });
