@@ -151,6 +151,22 @@ describe("combine", () => {
     });
   });
 
+  it("checks the aad at step 12, after the envelope and the shares", async () => {
+    const { envelope, shares } = await opened();
+    const notBytes = "prod/app.env" as unknown as Uint8Array;
+    const cases: [Uint8Array, Uint8Array[], ErrorCode][] = [
+      [envelope.subarray(0, 40), shares.slice(0, 2), "MalformedEnvelope"],
+      [envelope, [shares[0]], "NotEnoughShares"],
+      [envelope, [shares[0], shares[1].subarray(1)], "MalformedShare"],
+      [envelope, shares.slice(0, 2), "InvalidArgument"],
+    ];
+    const codes: ErrorCode[] = [];
+    for (const [input, given] of cases) {
+      codes.push(await codeOf(() => combine(input, given, { aad: notBytes })));
+    }
+    expect(codes).toEqual(cases.map(([, , code]) => code));
+  });
+
   it("rejects the wrong aad as DecryptionFailed", async () => {
     const aad = new TextEncoder().encode("prod/app.env");
     const withAad = await opened(3, 2, aad);
