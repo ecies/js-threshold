@@ -39,7 +39,7 @@
   "scripts": {
     "check": "biome check",
     "check:fix": "biome check --fix",
-    "build": "npx tsc",
+    "build": "tsc",
     "test": "vitest",
     "test:browser": "node ./scripts/gen-browser-tests.mjs && cd tests-browser && pnpm test"
   },
