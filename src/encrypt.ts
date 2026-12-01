@@ -2,11 +2,11 @@ import { concatBytes, randomBytes } from "@noble/hashes/utils";
 import { Config } from "eciesjs/config";
 import { split } from "shamir-secret-sharing";
 
-import { aeadEncrypt } from "./aead";
 import { allDistinct } from "./bytes";
+import { sealContent } from "./content";
 import { encodePrelude } from "./envelope";
 import { ThresholdError } from "./errors";
-import { commitment, contentKey, fingerprint, keyCheck, wrapAD } from "./hashes";
+import { commitment, fingerprint, keyCheck, wrapAD } from "./hashes";
 import { canonicalPublicKey } from "./keys";
 import { type Suite, type SuiteConfig, suiteFor } from "./suites";
 import { drawWrap, type WrapDraw, wrapShare } from "./wrap";
@@ -140,7 +140,6 @@ function seal(
   aad: Uint8Array
 ): Uint8Array {
   const { dataKey, shares, wraps, contentNonce } = draws;
-  let key: Uint8Array | undefined;
   try {
     const prelude = encodePrelude({
       suite,
@@ -155,16 +154,11 @@ function seal(
       wrapShare(suite, keys[i], share, wrapAD(i, prelude), wraps[i])
     );
     const header = concatBytes(prelude, ...wrapped);
-
-    key = contentKey(dataKey);
-    const ad = concatBytes(header, aad);
     return concatBytes(
       header,
-      contentNonce,
-      aeadEncrypt(suite, key, contentNonce, ad, plaintext)
+      sealContent(suite, dataKey, contentNonce, header, aad, plaintext)
     );
   } finally {
     zeroSecrets(draws);
-    key?.fill(0);
   }
 }
