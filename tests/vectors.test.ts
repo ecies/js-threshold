@@ -4,11 +4,16 @@ import { hexToBytes } from "@noble/hashes/utils";
 import { PrivateKey } from "eciesjs";
 import { describe, expect, it } from "vitest";
 
-import { combine, decryptShare } from "../src";
+import { combine, decryptShare, encrypt } from "../src";
 import { type Draws, encryptWith } from "../src/encrypt";
 import { thresholdErrorOf } from "./helpers/errors";
-import { configOf, SPEC_SUITES } from "./helpers/spec-suites";
-import { generateVectors, serialize, type Vectors } from "./helpers/vectors";
+import { configOf, hex, SPEC_SUITES } from "./helpers/spec-suites";
+import {
+  type FailureVector,
+  generateVectors,
+  serialize,
+  type Vectors,
+} from "./helpers/vectors";
 
 const FILE = "../vectors/v1.json";
 const vectors: Vectors = JSON.parse(
@@ -18,11 +23,16 @@ const isBun = "Bun" in globalThis;
 
 const bytes = hexToBytes;
 
-describe.each(vectors.envelopes)("$name", (v) => {
-  const suite = SPEC_SUITES.find((s) => s.id === v.suite);
+function suiteOf(id: number) {
+  const suite = SPEC_SUITES.find((s) => s.id === id);
   if (suite === undefined) {
-    throw new Error(`no suite ${v.suite}`);
+    throw new Error(`no suite ${id}`);
   }
+  return suite;
+}
+
+describe.each(vectors.envelopes)("$name", (v) => {
+  const suite = suiteOf(v.suite);
   const options = { aad: bytes(v.aad), config: configOf(suite) };
 
   it("encryptWith builds the envelope from the vector's draws, byte for byte", async () => {
@@ -70,19 +80,50 @@ describe.each(vectors.envelopes)("$name", (v) => {
   });
 });
 
+type EncryptFailure = Extract<FailureVector, { operation: "encrypt" }>;
+
+function run(f: FailureVector): unknown {
+  switch (f.operation) {
+    case "encrypt":
+      return encrypt(f.recipients.map(bytes), f.threshold, bytes(f.plaintext), {
+        aad: bytes(f.aad),
+        config: configOf(suiteOf(f.suite)),
+      });
+    case "decryptShare":
+      return decryptShare(bytes(f.secretKey), bytes(f.envelope));
+    case "combine":
+      return combine(bytes(f.envelope), f.shares.map(bytes), { aad: bytes(f.aad) });
+  }
+}
+
 describe("failures", () => {
   it.each(vectors.failures)("$name: $operation fails with $error", async (f) => {
-    const error = await thresholdErrorOf(() =>
-      f.operation === "decryptShare"
-        ? decryptShare(bytes(f.secretKey), bytes(f.envelope))
-        : combine(bytes(f.envelope), f.shares.map(bytes), { aad: bytes(f.aad) })
-    );
+    const error = await thresholdErrorOf(() => run(f));
     const positions = f.operation === "combine" ? f.positions : undefined;
     expect({ code: error.code, positions: error.positions }).toEqual({
       code: f.error,
       positions,
     });
   });
+
+  // The vectors can't show which suite run encrypts with: the suites on one curve refuse the
+  // same keys, and each x25519 or ed25519 vector also holds a key the other curves refuse.
+  // With an envelope vector's keys in place of its own, run builds that suite.
+  const encrypts = vectors.failures.filter(
+    (f): f is EncryptFailure => f.operation === "encrypt"
+  );
+  const firstOfEachSuite = encrypts
+    .filter((f, i) => encrypts.findIndex((g) => g.suite === f.suite) === i)
+    .map((f) => ({ f, suite: hex(f.suite) }));
+  it.each(firstOfEachSuite)(
+    "encrypt vectors run under their own suite, $suite",
+    async ({ f }) => {
+      const honest = vectors.envelopes.find((v) => v.suite === f.suite);
+      const recipients = (honest?.recipients ?? []).map((r) => r.publicKey);
+      const envelope = (await run({ ...f, recipients, threshold: 2 })) as Uint8Array;
+      expect(envelope[1]).toBe(f.suite);
+    }
+  );
 });
 
 // Bun's expect has no toMatchFileSnapshot. The checks above still run on Bun.

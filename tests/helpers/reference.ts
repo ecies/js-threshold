@@ -1,6 +1,7 @@
 // SPEC.md's procedures, written from its text on noble and shamir-secret-sharing directly,
 // independent of src/. The builder lets a test play a dishonest encryptor; the opener runs
-// the honest path only, without SPEC.md's checks.
+// the honest path only, without SPEC.md's checks. encryptInputFaults lists the rules of
+// encrypt's step 1 that an input breaks.
 
 import { gcm } from "@noble/ciphers/aes";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha";
@@ -8,7 +9,7 @@ import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { hkdf } from "@noble/hashes/hkdf";
 import { sha256, sha512 } from "@noble/hashes/sha2";
-import { randomBytes } from "@noble/hashes/utils";
+import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils";
 import { combine, split } from "shamir-secret-sharing";
 
 import type { Suite } from "../../src/suites";
@@ -181,6 +182,163 @@ export function canonicalKeyOf(suite: Suite, secretKey: Uint8Array): Uint8Array 
   return suite.ellipticCurve === "x25519"
     ? x25519.getPublicKey(secretKey)
     : ed25519.getPublicKey(secretKey);
+}
+
+const bigEndian = (bytes: Uint8Array) =>
+  bytes.reduce((n, b) => (n << 8n) | BigInt(b), 0n);
+const littleEndian = (bytes: Uint8Array) => bigEndian(Uint8Array.from(bytes).reverse());
+
+function power(base: bigint, exponent: bigint, modulus: bigint): bigint {
+  let result = 1n;
+  let b = base % modulus;
+  for (let e = exponent; e > 0n; e >>= 1n) {
+    if (e & 1n) {
+      result = (result * b) % modulus;
+    }
+    b = (b * b) % modulus;
+  }
+  return result;
+}
+
+// secp256k1's field prime (SEC 2), and the prime of x25519's and ed25519's field
+const SECP256K1_PRIME = 2n ** 256n - 2n ** 32n - 977n;
+const CURVE25519_PRIME = 2n ** 255n - 19n;
+// ed25519's group order (RFC 8032)
+const ED25519_ORDER = 2n ** 252n + 27742317777372353535851937790883648493n;
+const BIT_255 = 2n ** 255n;
+// The u-coordinates below the prime whose points have small order, on Curve25519 or its
+// twist: 0, 1, the two of order 8, and p − 1. They're libsodium's list without the
+// non-canonical values.
+const X25519_SMALL_ORDER = [
+  "00".repeat(32),
+  `01${"00".repeat(31)}`,
+  "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+  "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+  `ec${"ff".repeat(30)}7f`,
+].map((h) => littleEndian(hexToBytes(h)));
+
+/** The rules a public key breaks, and its pk* when it breaks none. */
+interface KeyCheck {
+  readonly faults: readonly string[];
+  readonly canonical?: Uint8Array;
+}
+
+const checked = (faults: string[], key: Uint8Array): KeyCheck =>
+  faults.length > 0 ? { faults } : { faults, canonical: key };
+
+// a SEC1 point, 33 bytes compressed or 65 uncompressed, with coordinates below the prime,
+// on y² = x³ + 7
+function secp256k1KeyCheck(key: Uint8Array): KeyCheck {
+  const isCompressed = key.length === 33 && (key[0] === 0x02 || key[0] === 0x03);
+  if (!isCompressed && !(key.length === 65 && key[0] === 0x04)) {
+    return { faults: ["not a 33- or 65-byte SEC1 point"] };
+  }
+  const p = SECP256K1_PRIME;
+  const x = bigEndian(key.subarray(1, 33));
+  const y = isCompressed ? undefined : bigEndian(key.subarray(33));
+  const faults: string[] = [];
+  if (x >= p || (y !== undefined && y >= p)) {
+    faults.push("a coordinate not below p");
+  }
+  // on the curve, with the coordinates taken modulo p: a compressed x needs x³ + 7 to be
+  // a square (Euler's criterion)
+  const curve = (x ** 3n + 7n) % p;
+  const isOnCurve =
+    y === undefined ? power(curve, (p - 1n) / 2n, p) <= 1n : (y * y) % p === curve;
+  if (!isOnCurve) {
+    faults.push("not on the curve");
+  }
+  const parity = y === undefined ? key[0] : 0x02 | Number(y & 1n);
+  return checked(faults, concat(Uint8Array.of(parity), key.subarray(1, 33)));
+}
+
+// 32 bytes, u below the prime, and not of small order. X25519 clears bit 255 and reduces
+// u modulo the prime, so that's the u whose order counts.
+function x25519KeyCheck(key: Uint8Array): KeyCheck {
+  if (key.length !== 32) {
+    return { faults: ["not 32 bytes"] };
+  }
+  const u = littleEndian(key);
+  const faults: string[] = [];
+  if (u >= CURVE25519_PRIME) {
+    faults.push("u not below p");
+  }
+  if (X25519_SMALL_ORDER.includes((u % BIT_255) % CURVE25519_PRIME)) {
+    faults.push("small order");
+  }
+  return checked(faults, key);
+}
+
+// 32 bytes, RFC 8032's canonical encoding, on the curve, in the prime-order subgroup, and
+// not of small order
+function ed25519KeyCheck(key: Uint8Array): KeyCheck {
+  if (key.length !== 32) {
+    return { faults: ["not 32 bytes"] };
+  }
+  const faults: string[] = [];
+  if (littleEndian(key) % BIT_255 >= CURVE25519_PRIME) {
+    faults.push("y not below p");
+  }
+  let point: InstanceType<typeof ed25519.Point>;
+  try {
+    // ZIP 215 decoding takes y modulo p, so the point's other rules can still be judged
+    point = ed25519.Point.fromBytes(key, true);
+  } catch {
+    return { faults: [...faults, "not on the curve"] };
+  }
+  if (point.toAffine().x === 0n && key[31] & 0x80) {
+    faults.push("x = 0 with the sign bit set");
+  }
+  // in the prime-order subgroup: [L]·P, written [L − 1]·P + P, is the identity
+  const timesOrder = point.multiplyUnsafe(ED25519_ORDER - 1n).add(point);
+  if (!timesOrder.is0()) {
+    faults.push("outside the prime-order subgroup");
+  }
+  if (point.multiplyUnsafe(8n).is0()) {
+    faults.push("small order");
+  }
+  return checked(faults, key);
+}
+
+/**
+ * The rules of encrypt's step 1 that these inputs break, by SPEC.md's text: K and N's
+ * limits, each recipient key's rules ("Keys and fingerprints"), and distinct pk*. The suite
+ * is given, so the config's rule isn't one of them.
+ */
+export function encryptInputFaults(
+  suite: Suite,
+  recipients: readonly Uint8Array[],
+  threshold: number
+): string[] {
+  const n = recipients.length;
+  const faults: string[] = [];
+  if (threshold < 2) {
+    faults.push("K below 2");
+  }
+  if (threshold > n) {
+    faults.push("K above N");
+  }
+  if (n > 255) {
+    faults.push("N above 255");
+  }
+  const keyCheck = {
+    secp256k1: secp256k1KeyCheck,
+    x25519: x25519KeyCheck,
+    ed25519: ed25519KeyCheck,
+  }[suite.ellipticCurve];
+  const seen = new Map<string, number>();
+  for (const [i, key] of recipients.entries()) {
+    const { faults: keyFaults, canonical } = keyCheck(key);
+    faults.push(...keyFaults.map((fault) => `recipient ${i}: ${fault}`));
+    if (canonical !== undefined) {
+      const first = seen.get(bytesToHex(canonical));
+      if (first !== undefined) {
+        faults.push(`recipients ${first} and ${i}: the same pk*`);
+      }
+      seen.set(bytesToHex(canonical), first ?? i);
+    }
+  }
+  return faults;
 }
 
 function layout(suite: Suite, envelope: Uint8Array) {

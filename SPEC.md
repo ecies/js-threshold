@@ -73,7 +73,7 @@ The suite byte fixes the curve, the ECIES options and the cipher. One cipher bot
 
 A public key is valid on the suite's curve when it meets the rules below. `encrypt` checks each recipient key, and fails with `InvalidArgument` on an invalid one. `decryptShare` checks the ephemeral key in the wrapped share (see [Unwrapping](#wrapped-shares)).
 
-- **secp256k1:** a SEC1 point, compressed (33 bytes) or uncompressed (65 bytes), on the curve.
+- **secp256k1:** a SEC1 point, compressed (33 bytes) or uncompressed (65 bytes), on the curve. Each coordinate must be below the field prime p, not reduced modulo it.
 - **x25519:** 32 bytes holding a canonical u-coordinate, below 2^255 − 19 (so bit 255 is clear), and not of small order: its X25519 shared secret must not be all zeros (RFC 7748, section 6.1).
   - X25519 clamps every scalar to a multiple of 8, so a small-order point gives all zeros whatever the secret key. Any key can test it, so `encrypt` can check a recipient key before it draws `e`.
 - **ed25519:** 32 bytes holding a canonical RFC 8032 encoding (y below 2^255 − 19). The point must lie on the curve and in the prime-order subgroup, and must not be of small order.
@@ -342,8 +342,11 @@ On every path, success or failure, zero `dk`, `contentKey` and the share copies,
   - From these, `encrypt` must give `envelope` byte for byte. Each holder's `decryptShare` must give its entry in `decryptedShares`, in the [share format](#share-format), and `combine` opens the envelope with any K of them.
   - Every suite has a 2-of-3 vector with a plaintext and `aad`. On each curve, one suite also has a 2-of-2 vector with both empty, and another a 3-of-5 vector with a plaintext.
 - **`failures`:** each vector gives an `operation`, its inputs, and the `error` it must fail with.
+  - `encrypt` takes `suite`, `recipients` (each public key as the caller passes it), `threshold`, `plaintext` and `aad`. `suite` stands for the `config` that selects it, so no vector has a `config` that matches no suite.
   - `decryptShare` takes `secretKey` and `envelope`. `combine` takes `envelope`, `shares` and `aad`. A share error also gives the `positions` it must list.
   - Every error code appears. Where an input fails more than one check, the error is the first in the procedure's order.
+  - Each `encrypt` vector breaks one rule of step 1 and no other, so an implementation that skips that rule's check doesn't fail with `InvalidArgument`. The 256-recipient vector is the exception for an implementation that keeps N in a byte: it reads N as 0, which K ≤ N refuses anyway. The 258-recipient vector, read as N = 2, catches that implementation.
+  - No vector breaks only ed25519's canonical encoding: every non-canonical encoding that decodes to a point (y ≥ p, or x = 0 with the sign bit set) is also of small order or outside the prime-order subgroup.
   - Some vectors put an invalid `E` in a wrapped share, and seal the share under the key that [Unwrapping](#wrapped-shares) would derive from that `E` and the recipient's secret key. They take `S` as `E`'s bytes as given, X25519 as masking bit 255, and ed25519's `s` as reduced modulo the group order.
   - An implementation that derives the key this way, but checks `E` neither in its own code nor in its ECIES library, unwraps the share instead of failing. For one that derives it another way, some of these vectors fail at decryption without the check too, so passing them doesn't show that `E` is checked.
 - **The generator:** `tests/helpers/vectors.ts` builds the file from a fixed seed, by the steps in this document rather than with this implementation's code. The test suite checks the implementation against the file, and that the generator still writes it unchanged.
