@@ -138,8 +138,10 @@ async function split(
   xLabel: string,
   coefficientLabel: string
 ): Promise<Uint8Array[]> {
+  // N = 255 takes every non-zero byte, which 255 draws almost never give, so this draws
+  // HKDF-SHA256's longest output. A shorter draw for the same label is a prefix of it.
   const xs: number[] = [];
-  for (const x of draw(xLabel, 255)) {
+  for (const x of draw(xLabel, 255 * 32)) {
     if (x !== 0 && !xs.includes(x) && xs.length < n) {
       xs.push(x);
     }
@@ -304,7 +306,8 @@ const suiteOf = (id: number): Suite => {
   return suite;
 };
 
-// every suite as 2-of-3, then each curve as 2-of-2 with nothing to encrypt, and as 3-of-5
+// every suite as 2-of-3, then each curve as 2-of-2 with nothing to encrypt, and as 3-of-5,
+// then 0x01 with K and N at their limit
 const SHAPES: readonly Shape[] = [
   ...SPEC_SUITES.map((suite) => ({
     suite,
@@ -327,6 +330,7 @@ const SHAPES: readonly Shape[] = [
     plaintext: PLAINTEXT,
     aad: EMPTY,
   })),
+  { suite: suiteOf(0x01), threshold: 255, n: 255, plaintext: PLAINTEXT, aad: AAD },
 ];
 
 // a copy of `bytes` with `change` applied
@@ -497,7 +501,43 @@ function parseFailures(f: Failures, base: Built): void {
   );
 }
 
-const GROUP_ORDER = hexToBytes(secp256k1.Point.Fn.ORDER.toString(16).padStart(64, "0"));
+const bigEndian32 = (n: bigint) => hexToBytes(n.toString(16).padStart(64, "0"));
+const GROUP_ORDER = bigEndian32(secp256k1.Point.Fn.ORDER);
+const SECP256K1_PRIME = secp256k1.Point.Fp.ORDER;
+
+// secp256k1 points with x = 1 and with y = 1, so adding p to that coordinate still fits in
+// 32 bytes
+function pointsAtOne() {
+  const xIsOne = secp256k1.Point.fromBytes(concat(Uint8Array.of(0x02), bigEndian32(1n)));
+  // x is a cube root of 1 − 7 modulo p
+  const yIsOne = secp256k1.Point.fromAffine({
+    x: 0x1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507n,
+    y: 1n,
+  });
+  yIsOne.assertValidity();
+  return { x: xIsOne, y: yIsOne };
+}
+
+// `point` uncompressed, with p added to one coordinate
+function plusPrime(
+  point: typeof secp256k1.Point.BASE,
+  coordinate: "x" | "y"
+): Uint8Array {
+  const { x, y } = point.toAffine();
+  const p = SECP256K1_PRIME;
+  return concat(
+    Uint8Array.of(0x04),
+    bigEndian32(coordinate === "x" ? x + p : x),
+    bigEndian32(coordinate === "y" ? y + p : y)
+  );
+}
+
+// `point` compressed, with p added to x
+const compressedPlusPrime = (point: typeof secp256k1.Point.BASE): Uint8Array =>
+  concat(
+    point.toBytes(true).subarray(0, 1),
+    bigEndian32(point.toAffine().x + SECP256K1_PRIME)
+  );
 
 function parses(parse: () => unknown): boolean {
   try {
@@ -512,7 +552,8 @@ async function decryptShareFailures(
   f: Failures,
   secp: Built,
   x: Built,
-  ed: Built
+  ed: Built,
+  compressedE: readonly Built[]
 ): Promise<void> {
   const env = secp.envelope;
   const at = layout(secp.shape);
@@ -567,9 +608,50 @@ async function decryptShareFailures(
   f.decryptShare(secp, "E off the curve", "ShareDecryptionFailed", offCurve);
 
   // Wrapped share 0 sealed under the key that E gives with the holder's secret key, by
-  // SPEC.md's steps: S is E as given, X25519 masks bit 255, and ed25519's s is reduced. An
-  // implementation that derives the key that way, but checks E neither itself nor in its
-  // ECIES library, unwraps it.
+  // SPEC.md's steps: on x25519 and ed25519, S is E as given, X25519 masks bit 255, and
+  // ed25519's s is reduced. An implementation that derives the key that way, but checks E
+  // neither itself nor in its ECIES library, unwraps it.
+  //
+  // A secp256k1 coordinate of p or more is reduced modulo p: x or y in an uncompressed E,
+  // and x in a compressed one. One vector re-encodes the reduced point as S, as SPEC.md's
+  // Unwrapping and eciesjs do. Where E and S have the same form, so that an honest S is E's
+  // bytes, another takes S as E's bytes. Each opens under its own S only.
+  const atOne = pointsAtOne();
+  for (const base of [secp, ...compressedE]) {
+    const { suite } = base.shape;
+    const holder = base.secretKeys[0];
+    const compressed = suite.isEphemeralKeyCompressed;
+    const coordinates: readonly ("x" | "y")[] = compressed ? ["x"] : ["x", "y"];
+    const sWays = compressed === suite.isHkdfKeyCompressed ? [false, true] : [false];
+    for (const coordinate of coordinates) {
+      const point = atOne[coordinate];
+      const E = compressed ? compressedPlusPrime(point) : plusPrime(point, coordinate);
+      if (parses(() => secp256k1.Point.fromBytes(E))) {
+        throw new Error(`${base.name}: E with ${coordinate} = p + 1 still parses`);
+      }
+      const reEncoded = point.toBytes(suite.isHkdfKeyCompressed);
+      const Z = secp256k1.getSharedSecret(holder, reEncoded, suite.isHkdfKeyCompressed);
+      for (const sAsGiven of sWays) {
+        const how = sAsGiven ? "as given" : "re-encoded";
+        const what = `E with ${coordinate} = p + 1 and S ${how}`;
+        const S = sAsGiven ? E : reEncoded;
+        const { envelope } = await variant(base, what, undefined, {
+          ephemeral0: { E, S, Z },
+        });
+        const opens = (asGiven: boolean) =>
+          parses(() => decryptShareBySpec(suite, holder, envelope, asGiven));
+        if (!opens(sAsGiven) || opens(!sAsGiven)) {
+          throw new Error(`${base.name}: ${what}: doesn't open under its own S alone`);
+        }
+        f.decryptShare(
+          base,
+          `${what}, the share wrapped as if ${coordinate} were 1`,
+          "ShareDecryptionFailed",
+          envelope
+        );
+      }
+    }
+  }
   const zero = new Uint8Array(32);
   f.decryptShare(
     x,
@@ -809,8 +891,6 @@ async function combineFailures(f: Failures, base: Built): Promise<void> {
   );
 }
 
-const bigEndian32 = (n: bigint) => hexToBytes(n.toString(16).padStart(64, "0"));
-const SECP256K1_PRIME = secp256k1.Point.Fp.ORDER;
 const NOT_SEC1 = "not a 33- or 65-byte SEC1 point";
 
 // Each vector breaks one rule of encrypt's step 1. A bad key takes the place of one of the
@@ -845,31 +925,11 @@ function encryptFailures(f: Failures, secp: Built, x: Built, ed: Built): void {
     f.encrypt(secp, `${n} recipients, threshold 2`, many, 2, "N above 255");
   }
 
-  // secp256k1: x = 1 and y = 1 are on the curve, and adding p still fits in 32 bytes
-  const p = SECP256K1_PRIME;
-  const xIsOne = secp256k1.Point.fromBytes(concat(Uint8Array.of(0x02), bigEndian32(1n)));
-  // x is a cube root of 1 − 7 modulo p
-  const yIsOne = secp256k1.Point.fromAffine({
-    x: 0x1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507n,
-    y: 1n,
-  });
-  yIsOne.assertValidity();
+  const atOne = pointsAtOne();
   const above = "a coordinate not below p";
-  badSecp(
-    "compressed, with x = p + 1",
-    concat(Uint8Array.of(0x02), bigEndian32(p + 1n)),
-    above
-  );
-  badSecp(
-    "uncompressed, with x = p + 1",
-    concat(Uint8Array.of(0x04), bigEndian32(p + 1n), bigEndian32(xIsOne.toAffine().y)),
-    above
-  );
-  badSecp(
-    "uncompressed, with y = p + 1",
-    concat(Uint8Array.of(0x04), bigEndian32(yIsOne.toAffine().x), bigEndian32(p + 1n)),
-    above
-  );
+  badSecp("compressed, with x = p + 1", compressedPlusPrime(atOne.x), above);
+  badSecp("uncompressed, with x = p + 1", plusPrime(atOne.x, "x"), above);
+  badSecp("uncompressed, with y = p + 1", plusPrime(atOne.y, "y"), above);
   badSecp(
     "compressed, with x = 5, which no point has",
     concat(Uint8Array.of(0x02), bigEndian32(5n)),
@@ -983,7 +1043,10 @@ export async function generateVectors(): Promise<Vectors> {
   const x = byName("0x11, 2-of-3");
   const ed = byName("0x21, 2-of-3");
   parseFailures(failures, secp);
-  await decryptShareFailures(failures, secp, x, ed);
+  await decryptShareFailures(failures, secp, x, ed, [
+    byName("0x04, 2-of-3"),
+    byName("0x0a, 2-of-3"),
+  ]);
   await combineFailures(failures, secp);
   encryptFailures(failures, secp, x, ed);
   return {

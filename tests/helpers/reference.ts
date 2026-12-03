@@ -1,7 +1,8 @@
 // SPEC.md's procedures, written from its text on noble and shamir-secret-sharing directly,
 // independent of src/. The builder lets a test play a dishonest encryptor; the opener runs
-// the honest path only, without SPEC.md's checks. encryptInputFaults lists the rules of
-// encrypt's step 1 that an input breaks.
+// the honest path without SPEC.md's checks, or, for a secp256k1 E, the path of an
+// implementation that takes S as E's bytes. encryptInputFaults lists the rules of encrypt's
+// step 1 that an input breaks.
 
 import { gcm } from "@noble/ciphers/aes";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha";
@@ -353,14 +354,38 @@ function layout(suite: Suite, envelope: Uint8Array) {
   };
 }
 
+// a secp256k1 E as an implementation without E's check might read it: each coordinate
+// modulo p. The prefix byte must still match the length.
+function lenientSecp256k1Point(E: Uint8Array) {
+  const p = SECP256K1_PRIME;
+  if (E.length === 65) {
+    if (E[0] !== 0x04) {
+      throw new Error("not an uncompressed SEC1 point");
+    }
+    const point = secp256k1.Point.fromAffine({
+      x: bigEndian(E.subarray(1, 33)) % p,
+      y: bigEndian(E.subarray(33)) % p,
+    });
+    point.assertValidity();
+    return point;
+  }
+  const x = bigEndian(E.subarray(1)) % p;
+  return secp256k1.Point.fromBytes(
+    concat(E.subarray(0, 1), hexToBytes(x.toString(16).padStart(64, "0")))
+  );
+}
+
 /**
  * The holder's share, in the share format, by SPEC.md's unwrapping steps. It skips the
- * checks, so it also opens a wrapped share whose E decryptShare must reject.
+ * checks, so it also opens a wrapped share whose E decryptShare must reject: it reads a
+ * secp256k1 coordinate modulo p. With `sAsGiven`, it takes a secp256k1 S as E's bytes
+ * rather than re-encoding the point.
  */
 export function decryptShareBySpec(
   suite: Suite,
   secretKey: Uint8Array,
-  envelope: Uint8Array
+  envelope: Uint8Array,
+  sAsGiven = false
 ): Uint8Array {
   const { n, prelude } = layout(suite, envelope);
   const own = fingerprint(canonicalKeyOf(suite, secretKey));
@@ -379,8 +404,9 @@ export function decryptShareBySpec(
   let S: Uint8Array;
   let Z: Uint8Array;
   if (suite.ellipticCurve === "secp256k1") {
-    S = secp256k1.Point.fromBytes(E).toBytes(suite.isHkdfKeyCompressed);
-    Z = secp256k1.getSharedSecret(secretKey, E, suite.isHkdfKeyCompressed);
+    const point = lenientSecp256k1Point(E);
+    S = sAsGiven ? E : point.toBytes(suite.isHkdfKeyCompressed);
+    Z = point.multiply(bigEndian(secretKey)).toBytes(suite.isHkdfKeyCompressed);
   } else if (suite.ellipticCurve === "x25519") {
     S = E;
     Z = x25519.getSharedSecret(secretKey, E);

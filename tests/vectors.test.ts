@@ -8,6 +8,7 @@ import { combine, decryptShare, encrypt } from "../src";
 import { type Draws, encryptWith } from "../src/encrypt";
 import { thresholdErrorOf } from "./helpers/errors";
 import { configOf, hex, SPEC_SUITES } from "./helpers/spec-suites";
+import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 import {
   type FailureVector,
   generateVectors,
@@ -35,49 +36,62 @@ describe.each(vectors.envelopes)("$name", (v) => {
   const suite = suiteOf(v.suite);
   const options = { aad: bytes(v.aad), config: configOf(suite) };
 
-  it("encryptWith builds the envelope from the vector's draws, byte for byte", async () => {
-    const asked: unknown[] = [];
-    const envelope = await encryptWith(
-      async (s, n, threshold) => {
-        asked.push(s.id, n, threshold);
-        const draws: Draws = {
-          dataKey: bytes(v.dataKey),
-          shares: v.shares.map(bytes),
-          wraps: v.wraps.map((w) => ({
-            ephemeral: new PrivateKey(bytes(w.ephemeralKey), suite.ellipticCurve),
-            nonce: bytes(w.nonce),
-          })),
-          contentNonce: bytes(v.contentNonce),
-        };
-        return draws;
-      },
-      v.recipients.map((r) => bytes(r.publicKey)),
-      v.threshold,
-      bytes(v.plaintext),
-      options
-    );
-    expect(asked).toEqual([v.suite, v.recipients.length, v.threshold]);
-    expect(envelope).toEqual(bytes(v.envelope));
-  });
+  // the 255-of-255 vector makes each of these hundreds of curve operations
+  it(
+    "encryptWith builds the envelope from the vector's draws, byte for byte",
+    async () => {
+      const asked: unknown[] = [];
+      const envelope = await encryptWith(
+        async (s, n, threshold) => {
+          asked.push(s.id, n, threshold);
+          const draws: Draws = {
+            dataKey: bytes(v.dataKey),
+            shares: v.shares.map(bytes),
+            wraps: v.wraps.map((w) => ({
+              ephemeral: new PrivateKey(bytes(w.ephemeralKey), suite.ellipticCurve),
+              nonce: bytes(w.nonce),
+            })),
+            contentNonce: bytes(v.contentNonce),
+          };
+          return draws;
+        },
+        v.recipients.map((r) => bytes(r.publicKey)),
+        v.threshold,
+        bytes(v.plaintext),
+        options
+      );
+      expect(asked).toEqual([v.suite, v.recipients.length, v.threshold]);
+      expect(envelope).toEqual(bytes(v.envelope));
+    },
+    SLOW_TEST_TIMEOUT
+  );
 
-  it("decryptShare gives each holder the vector's share", () => {
-    const shares = v.recipients.map((r) =>
-      decryptShare(bytes(r.secretKey), bytes(v.envelope))
-    );
-    expect(shares).toEqual(v.decryptedShares.map(bytes));
-  });
+  it(
+    "decryptShare gives each holder the vector's share",
+    () => {
+      const shares = v.recipients.map((r) =>
+        decryptShare(bytes(r.secretKey), bytes(v.envelope))
+      );
+      expect(shares).toEqual(v.decryptedShares.map(bytes));
+    },
+    SLOW_TEST_TIMEOUT
+  );
 
-  it("combine opens it with the first K shares, and with all N in reverse", async () => {
-    const shares = v.decryptedShares.map(bytes);
-    const envelope = bytes(v.envelope);
-    const { aad } = options;
-    expect(await combine(envelope, shares.slice(0, v.threshold), { aad })).toEqual(
-      bytes(v.plaintext)
-    );
-    expect(await combine(envelope, [...shares].reverse(), { aad })).toEqual(
-      bytes(v.plaintext)
-    );
-  });
+  it(
+    "combine opens it with the first K shares, and with all N in reverse",
+    async () => {
+      const shares = v.decryptedShares.map(bytes);
+      const envelope = bytes(v.envelope);
+      const { aad } = options;
+      expect(await combine(envelope, shares.slice(0, v.threshold), { aad })).toEqual(
+        bytes(v.plaintext)
+      );
+      expect(await combine(envelope, [...shares].reverse(), { aad })).toEqual(
+        bytes(v.plaintext)
+      );
+    },
+    SLOW_TEST_TIMEOUT
+  );
 });
 
 type EncryptFailure = Extract<FailureVector, { operation: "encrypt" }>;
@@ -131,5 +145,6 @@ it.skipIf(isBun)(
   `${FILE.slice(3)} is what tests/helpers/vectors.ts generates`,
   async () => {
     await expect(serialize(await generateVectors())).toMatchFileSnapshot(FILE);
-  }
+  },
+  SLOW_TEST_TIMEOUT
 );
