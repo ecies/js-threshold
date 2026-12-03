@@ -16,9 +16,11 @@ import type { Suite } from "../../src/suites";
 import {
   build,
   canonicalKeyOf,
+  concat,
   decryptShareBySpec,
   type Ephemeral,
   ed25519Scalar,
+  encryptInputFaults,
   ephemeralOf,
 } from "./reference";
 import { hex, SPEC_SUITES } from "./spec-suites";
@@ -55,6 +57,17 @@ export interface EnvelopeVector {
 
 /** An input that must fail, and the error SPEC.md names for it. */
 export type FailureVector =
+  | {
+      readonly name: string;
+      readonly operation: "encrypt";
+      readonly suite: number;
+      /** each public key as the caller passes it */
+      readonly recipients: readonly string[];
+      readonly threshold: number;
+      readonly plaintext: string;
+      readonly aad: string;
+      readonly error: ErrorCode;
+    }
   | {
       readonly name: string;
       readonly operation: "decryptShare";
@@ -356,6 +369,32 @@ async function variant(
 
 class Failures {
   readonly list: FailureVector[] = [];
+
+  // Inputs to the base's suite that break `fault`, one rule of encrypt's step 1, and no
+  // other, so every other check passes them.
+  encrypt(
+    base: Built,
+    what: string,
+    recipients: readonly Uint8Array[],
+    threshold: number,
+    fault: string
+  ): void {
+    const { suite } = base.shape;
+    const faults = encryptInputFaults(suite, recipients, threshold);
+    if (faults.length !== 1 || faults[0] !== fault) {
+      throw new Error(`${what}: breaks [${faults.join("; ")}], not only ${fault}`);
+    }
+    this.list.push({
+      name: `${hex(suite.id)}: ${what}`,
+      operation: "encrypt",
+      suite: suite.id,
+      recipients: recipients.map(bytesToHex),
+      threshold,
+      plaintext: bytesToHex(PLAINTEXT),
+      aad: bytesToHex(AAD),
+      error: "InvalidArgument",
+    });
+  }
 
   decryptShare(
     base: Built,
@@ -770,6 +809,165 @@ async function combineFailures(f: Failures, base: Built): Promise<void> {
   );
 }
 
+const bigEndian32 = (n: bigint) => hexToBytes(n.toString(16).padStart(64, "0"));
+const SECP256K1_PRIME = secp256k1.Point.Fp.ORDER;
+const NOT_SEC1 = "not a 33- or 65-byte SEC1 point";
+
+// Each vector breaks one rule of encrypt's step 1. A bad key takes the place of one of the
+// base envelope's recipients, and is made from that recipient's key where it can be, so a
+// port that repairs it finds no duplicate either. It replaces the last recipient on
+// secp256k1, the first on x25519 and the middle one on ed25519, so a check that skips any
+// one position fails some vector.
+function encryptFailures(f: Failures, secp: Built, x: Built, ed: Built): void {
+  const keysOf = (b: Built) =>
+    b.secretKeys.map((sk) => canonicalKeyOf(b.shape.suite, sk));
+  const badKey =
+    (b: Built, at: number) => (what: string, key: Uint8Array, fault: string) => {
+      const recipients = keysOf(b).map((k, i) => (i === at ? key : k));
+      f.encrypt(b, `recipient ${at} ${what}`, recipients, 2, `recipient ${at}: ${fault}`);
+    };
+  const badSecp = badKey(secp, 2);
+  const badX = badKey(x, 0);
+  const badEd = badKey(ed, 1);
+
+  const keys = keysOf(secp);
+  f.encrypt(secp, "threshold 1 of 3", keys, 1, "K below 2");
+  f.encrypt(secp, "threshold 0 of 3", keys, 0, "K below 2");
+  f.encrypt(secp, "threshold 4 of 3", keys, 4, "K above N");
+  // An N kept in one byte reads 256 recipients as 0, which K ≤ N refuses anyway, and 258 as 2
+  for (const n of [256, 258]) {
+    const many = range(n).map((i) =>
+      canonicalKeyOf(
+        secp.shape.suite,
+        secretKey("secp256k1", `${secp.name}, ${n} recipients/recipient ${i}`)
+      )
+    );
+    f.encrypt(secp, `${n} recipients, threshold 2`, many, 2, "N above 255");
+  }
+
+  // secp256k1: x = 1 and y = 1 are on the curve, and adding p still fits in 32 bytes
+  const p = SECP256K1_PRIME;
+  const xIsOne = secp256k1.Point.fromBytes(concat(Uint8Array.of(0x02), bigEndian32(1n)));
+  // x is a cube root of 1 − 7 modulo p
+  const yIsOne = secp256k1.Point.fromAffine({
+    x: 0x1fe1e5ef3fceb5c135ab7741333ce5a6e80d68167653f6b2b24bcbcfaaaff507n,
+    y: 1n,
+  });
+  yIsOne.assertValidity();
+  const above = "a coordinate not below p";
+  badSecp(
+    "compressed, with x = p + 1",
+    concat(Uint8Array.of(0x02), bigEndian32(p + 1n)),
+    above
+  );
+  badSecp(
+    "uncompressed, with x = p + 1",
+    concat(Uint8Array.of(0x04), bigEndian32(p + 1n), bigEndian32(xIsOne.toAffine().y)),
+    above
+  );
+  badSecp(
+    "uncompressed, with y = p + 1",
+    concat(Uint8Array.of(0x04), bigEndian32(yIsOne.toAffine().x), bigEndian32(p + 1n)),
+    above
+  );
+  badSecp(
+    "compressed, with x = 5, which no point has",
+    concat(Uint8Array.of(0x02), bigEndian32(5n)),
+    "not on the curve"
+  );
+  const uncompressed = secp256k1.Point.fromBytes(keys[2]).toBytes(false);
+  badSecp("uncompressed, off the curve", flipped(uncompressed, 64), "not on the curve");
+  badSecp(
+    "with the hybrid prefix",
+    edited(uncompressed, (b) => (b[0] = 0x06 | (b[64] & 1))),
+    NOT_SEC1
+  );
+  badSecp(
+    "compressed, with prefix 0x05",
+    edited(keys[2], (b) => (b[0] = 0x05)),
+    NOT_SEC1
+  );
+  badSecp(
+    "compressed, with a trailing 0x00",
+    concat(keys[2], Uint8Array.of(0)),
+    NOT_SEC1
+  );
+  badSecp(
+    "uncompressed, with a trailing 0x00",
+    concat(uncompressed, Uint8Array.of(0)),
+    NOT_SEC1
+  );
+  badSecp("as 64 bytes, without a prefix", uncompressed.slice(1), NOT_SEC1);
+  badSecp("as its 32-byte x", keys[2].slice(1), NOT_SEC1);
+  badSecp("as 0x00, the point at infinity", Uint8Array.of(0), NOT_SEC1);
+  badSecp("as 0 bytes", EMPTY, NOT_SEC1);
+
+  // x25519
+  const xKey = keysOf(x)[0];
+  badX("of 31 bytes", xKey.slice(0, 31), "not 32 bytes");
+  badX("of 33 bytes", concat(xKey, Uint8Array.of(0)), "not 32 bytes");
+  badX(
+    "with bit 255 set",
+    edited(xKey, (b) => (b[31] |= 0x80)),
+    "u not below p"
+  );
+  badX(
+    "with u = p + 9, which X25519 reduces to 9",
+    hexToBytes(`f6${"ff".repeat(30)}7f`),
+    "u not below p"
+  );
+  for (const [what, u] of [
+    ["with u = 0, of small order", "00".repeat(32)],
+    ["with u = 1, of small order", `01${"00".repeat(31)}`],
+    [
+      "with a u of order 8",
+      "e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800",
+    ],
+    [
+      "with the other u of order 8",
+      "5f9c95bca3508c24b1d0b1559c83ef5b04445cc4581c8e86d8224eddd09f1157",
+    ],
+    ["with u = p − 1, of small order", `ec${"ff".repeat(30)}7f`],
+  ] as const) {
+    badX(what, hexToBytes(u), "small order");
+  }
+
+  // ed25519. No key breaks only the canonical encoding: every y + p below 2^255 that
+  // decodes is of small order or outside the prime-order subgroup.
+  const edKey = keysOf(ed)[1];
+  badEd("of 33 bytes", concat(edKey, Uint8Array.of(0)), "not 32 bytes");
+  badEd(
+    "with y = 2, which no point has",
+    hexToBytes(`02${"00".repeat(31)}`),
+    "not on the curve"
+  );
+  badEd("as the identity point", hexToBytes(`01${"00".repeat(31)}`), "small order");
+  badEd(
+    "plus a point of order 8",
+    ed25519.Point.fromBytes(edKey)
+      .add(ed25519.Point.fromHex(ED25519_TORSION_SUBGROUP[1]))
+      .toBytes(),
+    "outside the prime-order subgroup"
+  );
+
+  // the same recipient twice, as given and in the other SEC1 form
+  const twice = "recipients 0 and 2: the same pk*";
+  f.encrypt(
+    secp,
+    "recipient 2 equal to recipient 0",
+    [...keys.slice(0, 2), keys[0]],
+    2,
+    twice
+  );
+  f.encrypt(
+    secp,
+    "recipient 2 as recipient 0's key, uncompressed",
+    [...keys.slice(0, 2), secp256k1.Point.fromBytes(keys[0]).toBytes(false)],
+    2,
+    twice
+  );
+}
+
 /** The vectors, as vectors/v1.json holds them. */
 export async function generateVectors(): Promise<Vectors> {
   const built = await Promise.all(SHAPES.map(honest));
@@ -782,14 +980,12 @@ export async function generateVectors(): Promise<Vectors> {
   };
   const failures = new Failures();
   const secp = byName("0x01, 2-of-3");
+  const x = byName("0x11, 2-of-3");
+  const ed = byName("0x21, 2-of-3");
   parseFailures(failures, secp);
-  await decryptShareFailures(
-    failures,
-    secp,
-    byName("0x11, 2-of-3"),
-    byName("0x21, 2-of-3")
-  );
+  await decryptShareFailures(failures, secp, x, ed);
   await combineFailures(failures, secp);
+  encryptFailures(failures, secp, x, ed);
   return {
     description:
       "SPEC.md's test vectors for envelope version 1, in hex. Generated by tests/helpers/vectors.ts.",
