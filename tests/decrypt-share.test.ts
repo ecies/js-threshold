@@ -196,7 +196,7 @@ describe("decryptShare rejects an ephemeral key E that SPEC.md rules out, as Sha
 
   it("an x25519 point of small order", async () => {
     const E = fromHex(`01${"00".repeat(31)}`);
-    await rejects(X25519, () => ({ E, S: E, Z: new Uint8Array(32) }), false);
+    await rejects(X25519, () => ({ E, S: E, Z: new Uint8Array(32) }));
   });
 
   it("a secp256k1 point off the curve", async () => {

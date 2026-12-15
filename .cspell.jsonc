@@ -10,6 +10,7 @@
     "eciesjs",
     "ephemerals",
     "libsodium",
+    "madd",
     "secp",
     "shamir",
     "xchacha20"
