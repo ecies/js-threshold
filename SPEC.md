@@ -1,6 +1,6 @@
 # Envelope format, version 1
 
-This is the byte format of `@ecies/threshold` envelopes and shares, and the steps that create and open them. It is a draft until 0.1.0 is released. The design discussion is in [#1](https://github.com/ecies/js-threshold/issues/1).
+This is the byte format of `@ecies/threshold` envelopes and shares, and the steps that create and open them. The design discussion is in [#1](https://github.com/ecies/js-threshold/issues/1).
 
 ## Overview
 
@@ -230,7 +230,7 @@ offset  size  field
 
 Errors are named after the conditions below. An implementation can report them in its own way, for example as error classes.
 
-The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty.
+The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty. `combine` also reads the envelope late, at steps 10 and 12, so at step 1 it parses a copy of the envelope. A change to the caller's envelope after step 1 then has no effect.
 
 ### encrypt(recipients, K, plaintext, aad, config)
 
@@ -259,8 +259,8 @@ Both `decryptShare` and `combine` start here. Each check runs in order, before a
 
 ### decryptShare(sk, envelope)
 
-1. **Parse** the envelope.
-2. **Check the secret key.** If `sk` isn't a valid secret key on the suite's curve: `InvalidArgument`.
+1. **Parse** the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
+2. **Check the secret key.** If `sk` isn't a byte string, or isn't a valid secret key on the suite's curve: `InvalidArgument`.
 3. **Find the entry.** Derive `pk*` from `sk`, then find the entry with its fingerprint. If there is none: `NotARecipient`.
 4. **Unwrap.** Check `E`, then unwrap `wrapped_i` with `sk` and `wrapAD_i` (see [Unwrapping](#wrapped-shares)). If `E` is invalid or decryption fails: `ShareDecryptionFailed`. The share isn't for `sk`, or the entry was altered, crafted or copied from another envelope.
 5. **Check the commitment.** If the share doesn't match `commitment_i`: `CommitmentMismatch`. The envelope was built wrong, and this share must not be handed in.
@@ -273,10 +273,10 @@ On every path, zero the unwrapped share's copies that aren't returned, as far as
 
 `aad` defaults to empty.
 
-A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
+A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`InvalidArgument` at step 2, `MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
 
-1. **Parse** the envelope.
-2. **Check the shape.** Each share must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
+1. **Parse** a copy of the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
+2. **Check the shape.** First, each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
 3. **Check the envelope id.** Each share's id must match this envelope's. Otherwise: `WrongEnvelope`.
 4. **Check the index and x-coordinate.** Each share's index must be below N, and its x-coordinate must not be 0. Otherwise: `MalformedShare`.
 5. **Check the commitments.** Each share must match `commitment_i` for the index `i` it names. Otherwise: `CommitmentMismatch`.

@@ -9,10 +9,6 @@ K-of-N threshold envelope encryption built on [eciesjs](https://github.com/ecies
 
 A random data key is split with Shamir's secret sharing, and each share is encrypted with ECIES to one recipient. Any K recipients together can recover the data key and decrypt; fewer than K cannot.
 
-## Status
-
-Not yet published to npm. The envelope format in [SPEC.md](./SPEC.md) is a draft until 0.1.0 is released. The design is tracked in [#1](https://github.com/ecies/js-threshold/issues/1).
-
 ## Install
 
 ```bash
@@ -81,7 +77,7 @@ Each failure below throws a `ThresholdError`, and its `code` says why. For a sha
 
 | `code` | Cause |
 |---|---|
-| `InvalidArgument` | An argument is invalid: a config that matches no suite, K or N out of range, an invalid or repeated public key, an invalid secret key, or a `plaintext` or `aad` that isn't a byte array. |
+| `InvalidArgument` | An argument is invalid: a config that matches no suite, K or N out of range, an invalid or repeated public key, an invalid secret key, or an `envelope`, share, `plaintext` or `aad` that isn't a byte array. |
 | `MalformedEnvelope` | The envelope is too short, its K is out of range, or two of its recipient entries repeat a fingerprint or commitment. |
 | `UnsupportedVersion` | The envelope's version isn't 1. |
 | `UnsupportedSuite` | The envelope's suite isn't one this version knows. |

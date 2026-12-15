@@ -1,6 +1,7 @@
 import { equalBytes } from "@noble/ciphers/utils";
 import { combine as interpolate } from "shamir-secret-sharing";
 
+import { checkBytes, isReadableBytes } from "./bytes";
 import { SHAMIR_SHARE_LENGTH } from "./consts";
 import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
@@ -24,10 +25,18 @@ export async function combine(
   shares: readonly Uint8Array[],
   options: CombineOptions = {}
 ): Promise<Uint8Array> {
-  const parsed = parseEnvelope(envelope);
+  checkBytes(envelope, "envelope");
+  // It reads the key check, the header and the content after an await, when the caller may
+  // have changed their buffer, so it parses a copy. A Buffer's slice() would be a view.
+  const parsed = parseEnvelope(new Uint8Array(envelope));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
 
+  rejectAt(
+    "InvalidArgument",
+    shares.map((share) => !isReadableBytes(share)),
+    "aren't Uint8Arrays that can be read in full"
+  );
   const decoded = shares.map((share) => decodeShare(share));
   rejectAt(
     "MalformedShare",

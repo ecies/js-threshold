@@ -18,7 +18,7 @@ export type ErrorCode =
 export class ThresholdError extends Error {
   readonly code: ErrorCode;
   /**
-   * For a share that `combine` rejects (`MalformedShare`, `WrongEnvelope`,
+   * For a share that `combine` rejects (`InvalidArgument`, `MalformedShare`, `WrongEnvelope`,
    * `CommitmentMismatch` and `DuplicateShare`): every failing position in its `shares`
    * argument, in order.
    */

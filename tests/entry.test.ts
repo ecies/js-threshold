@@ -24,6 +24,7 @@ const utf8 = (text: string) => new TextEncoder().encode(text);
 // arguments that untyped callers might pass as bytes; each call makes a new one
 const NOT_READABLE_BYTES: Record<string, () => Uint8Array> = {
   "a string": () => "hello" as unknown as Uint8Array,
+  "a plain array": () => Array.from(utf8("hello")) as unknown as Uint8Array,
   "a Uint16Array": () => new Uint16Array(3) as unknown as Uint8Array,
   "a Uint16Array whose constructor claims to be Uint8Array": () =>
     Object.defineProperty(new Uint16Array(3), "constructor", {
@@ -113,6 +114,46 @@ describe("the package entry", () => {
     }
   }
 
+  // A secret key must be 32 bytes, so the values with a length are 32 long: shorter ones fail
+  // on their length whether or not they are bytes.
+  it("decryptShare rejects a secret key that isn't a Uint8Array with InvalidArgument, on each curve", async () => {
+    const outcomes: Record<string, Record<string, string>> = {};
+    for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
+      const holders = HOLDERS[ellipticCurve];
+      const envelope = await encrypt(
+        holders.map(([, pk]) => fromHex(pk)),
+        2,
+        utf8("hello"),
+        { config: { ellipticCurve } }
+      );
+      const secretKey = fromHex(holders[0][0]);
+      const notBytes: Record<string, unknown> = {
+        "a 32-character string": "a".repeat(32),
+        "a plain array of its bytes": Array.from(secretKey),
+        "a Uint16Array of its bytes": Uint16Array.from(secretKey),
+        undefined: undefined,
+      };
+      outcomes[ellipticCurve] = {};
+      for (const [name, value] of Object.entries(notBytes)) {
+        outcomes[ellipticCurve][name] = await outcomeOf(
+          (async () => decryptShare(value as Uint8Array, envelope))()
+        );
+      }
+    }
+
+    const allInvalid = {
+      "a 32-character string": "InvalidArgument",
+      "a plain array of its bytes": "InvalidArgument",
+      "a Uint16Array of its bytes": "InvalidArgument",
+      undefined: "InvalidArgument",
+    };
+    expect(outcomes).toEqual({
+      secp256k1: allInvalid,
+      x25519: allInvalid,
+      ed25519: allInvalid,
+    });
+  });
+
   for (const symmetricAlgorithm of ["aes-256-gcm", "xchacha20"] as const) {
     const holders = HOLDERS.x25519;
     const recipients = () => holders.map(([, pk]) => fromHex(pk));
@@ -188,6 +229,90 @@ describe("the package entry", () => {
         "encrypt's plaintext": "InvalidArgument",
         "encrypt's aad": "InvalidArgument",
         "combine's aad": "InvalidArgument",
+      });
+    });
+
+    it(`decryptShare and combine reject an envelope that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const shares = sharesOf(envelope);
+      const [secretKey] = holders[0];
+
+      expect({
+        decryptShare: await outcomesOf(async (bytes) =>
+          decryptShare(fromHex(secretKey), bytes)
+        ),
+        combine: await outcomesOf((bytes) => combine(bytes, shares)),
+      }).toEqual({
+        decryptShare: ALL_INVALID_ARGUMENT,
+        combine: ALL_INVALID_ARGUMENT,
+      });
+    });
+
+    it(`combine rejects a share that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const [share] = sharesOf(envelope);
+
+      const outcomes = await outcomesOf((bytes) => combine(envelope, [share, bytes]));
+      expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
+    });
+
+    // combine awaits before it reads the key check, the header and the content, so a caller
+    // can change the envelope's buffer after the call
+    it(`combine opens the envelope it was called with when its buffer changes during the call, with ${symmetricAlgorithm}`, async () => {
+      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const shares = sharesOf(envelope);
+      // what combine returns, decoded, or the code it rejects with
+      const openedAfter = async (bytes: Uint8Array, change: () => void) => {
+        const opening = combine(bytes, shares);
+        change();
+        return opening.then(
+          (plaintext) => new TextDecoder().decode(plaintext),
+          (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
+        );
+      };
+
+      const outcomes: Record<string, string> = {};
+      // the key check is bytes 4 to 36, the recipient table follows it, and the content ends
+      // the envelope
+      const cuts = {
+        "into the content": envelope.length - 1,
+        "into the recipient table": 100,
+        "into the key check": 10,
+        "to 0 bytes": 0,
+      };
+      for (const [where, length] of Object.entries(cuts)) {
+        const fixed = resizableView(envelope);
+        outcomes[`a fixed-length view, cut ${where}`] = await openedAfter(
+          fixed.view,
+          () => fixed.buffer.resize(length)
+        );
+        const tracking = resizableView(envelope);
+        outcomes[`a length-tracking view, cut ${where}`] = await openedAfter(
+          new Uint8Array(tracking.buffer),
+          () => tracking.buffer.resize(length)
+        );
+      }
+      for (const [what, offset] of Object.entries({
+        "a key check bit": 4,
+        "a bit of the last byte": envelope.length - 1,
+      })) {
+        const bytes = Uint8Array.from(envelope);
+        outcomes[`${what}, flipped`] = await openedAfter(bytes, () => {
+          bytes[offset] ^= 1;
+        });
+      }
+
+      expect(outcomes).toEqual({
+        "a fixed-length view, cut into the content": "hello",
+        "a length-tracking view, cut into the content": "hello",
+        "a fixed-length view, cut into the recipient table": "hello",
+        "a length-tracking view, cut into the recipient table": "hello",
+        "a fixed-length view, cut into the key check": "hello",
+        "a length-tracking view, cut into the key check": "hello",
+        "a fixed-length view, cut to 0 bytes": "hello",
+        "a length-tracking view, cut to 0 bytes": "hello",
+        "a key check bit, flipped": "hello",
+        "a bit of the last byte, flipped": "hello",
       });
     });
   }
