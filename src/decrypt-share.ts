@@ -1,5 +1,6 @@
 import { equalBytes } from "@noble/ciphers/utils";
 
+import { checkBytes } from "./bytes";
 import { SHAMIR_SHARE_LENGTH } from "./consts";
 import { parseEnvelope } from "./envelope";
 import { ThresholdError } from "./errors";
@@ -13,8 +14,10 @@ import { unwrapShare } from "./wrap";
  * Returns it in SPEC.md's 67-byte share format, for the holder to send to `combine`.
  */
 export function decryptShare(secretKey: Uint8Array, envelope: Uint8Array): Uint8Array {
+  checkBytes(envelope, "envelope");
   const parsed = parseEnvelope(envelope);
   const curve = parsed.suite.ellipticCurve;
+  checkBytes(secretKey, "secretKey");
   const ownKey = publicKeyOf(curve, secretKey);
   if (ownKey === undefined) {
     throw new ThresholdError("InvalidArgument", `not a valid ${curve} secret key`);

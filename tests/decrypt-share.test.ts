@@ -73,6 +73,10 @@ describe("decryptShare", () => {
     expect(await codeOf(() => decryptShare(badKey, envelope.subarray(0, 3)))).toBe(
       "MalformedEnvelope"
     );
+    const notBytes = "a".repeat(32) as unknown as Uint8Array;
+    expect(await codeOf(() => decryptShare(notBytes, envelope.subarray(0, 3)))).toBe(
+      "MalformedEnvelope"
+    );
   });
 
   it("rejects a key with no entry as NotARecipient", async () => {

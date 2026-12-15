@@ -1,3 +1,5 @@
+import { Buffer } from "node:buffer";
+
 import { combine as interpolate, split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
@@ -42,6 +44,26 @@ async function positionsOf(f: () => unknown) {
 }
 
 describe("combine rejects shares, naming every failing position", () => {
+  it("InvalidArgument: not a Uint8Array that can be read in full", async () => {
+    const { envelope, shares } = await opened();
+    const [s0, s1, s2] = shares;
+    const detached = Uint8Array.from(s2);
+    (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
+    // the plain array and the Uint16Array are 67 long with version 1, so they pass the shape
+    // check unless they're refused first
+    const input = [
+      s0,
+      Array.from(s1) as unknown as Uint8Array,
+      s2,
+      Uint16Array.from(s0) as unknown as Uint8Array,
+      detached,
+    ];
+    expect(await positionsOf(() => combine(envelope, input))).toEqual({
+      code: "InvalidArgument",
+      positions: [1, 3, 4],
+    });
+  });
+
   it("MalformedShare: not 67 bytes with version 1", async () => {
     const { envelope, shares } = await opened();
     const [s0, s1, s2] = shares;
@@ -132,7 +154,9 @@ describe("combine", () => {
     const [s0, s1] = shares;
     const other = (await opened()).shares[0];
     const badIndex = withByte(s0, 33, 9);
+    const notBytes = "prod/app.env" as unknown as Uint8Array;
     const cases: [Uint8Array[], ErrorCode][] = [
+      [[s0.subarray(1), notBytes], "InvalidArgument"], // bytes before shape
       [[other, s0.subarray(1)], "MalformedShare"], // shape before envelope id
       [[badIndex, other], "WrongEnvelope"], // envelope id before index
       [[garbled(s0), badIndex], "MalformedShare"], // index before commitment
@@ -151,6 +175,23 @@ describe("combine", () => {
     });
   });
 
+  it("checks the envelope at step 1, before the shares", async () => {
+    const { envelope, shares } = await opened();
+    const malformed = [shares[0].subarray(1)];
+    const notBytes = "prod/app.env" as unknown as Uint8Array;
+    expect({
+      "not bytes": await codeOf(() => combine(notBytes, malformed)),
+      "too short": await codeOf(() => combine(envelope.subarray(0, 40), malformed)),
+      "too short, with a share that isn't bytes": await codeOf(() =>
+        combine(envelope.subarray(0, 40), [notBytes])
+      ),
+    }).toEqual({
+      "not bytes": "InvalidArgument",
+      "too short": "MalformedEnvelope",
+      "too short, with a share that isn't bytes": "MalformedEnvelope",
+    });
+  });
+
   it("checks the aad at step 12, after the envelope and the shares", async () => {
     const { envelope, shares } = await opened();
     const notBytes = "prod/app.env" as unknown as Uint8Array;
@@ -165,6 +206,15 @@ describe("combine", () => {
       codes.push(await codeOf(() => combine(input, given, { aad: notBytes })));
     }
     expect(codes).toEqual(cases.map(([, , code]) => code));
+  });
+
+  // A Buffer's slice() is a view, not a copy, and a small Buffer is a view into a shared pool.
+  it("opens the envelope it was called with when its Buffer is overwritten during the call", async () => {
+    const { envelope, shares } = await opened();
+    const bytes = Buffer.from(envelope);
+    const opening = combine(bytes, shares);
+    bytes.fill(0);
+    expect(await opening).toEqual(PLAINTEXT);
   });
 
   it("rejects the wrong aad as DecryptionFailed", async () => {

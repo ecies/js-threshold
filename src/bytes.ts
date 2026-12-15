@@ -10,14 +10,10 @@ const typedArrayName = (
   ) as PropertyDescriptor
 ).get as (this: unknown) => string | undefined;
 
-/**
- * Throws InvalidArgument unless `value` is a Uint8Array that can be read in full. A Buffer
- * passes, and so do a subclass and a Uint8Array from another realm. Call it in the same
- * synchronous run as the read: across an await, the caller can detach the buffer or shrink it.
- */
-export function checkBytes(value: unknown, name: string): asserts value is Uint8Array {
+// What's wrong with `value` as bytes, or undefined if it's a Uint8Array that can be read in full
+function unreadable(value: unknown): string | undefined {
   if (typedArrayName.call(value) !== "Uint8Array") {
-    throw new ThresholdError("InvalidArgument", `${name} must be a Uint8Array`);
+    return "must be a Uint8Array";
   }
   // A view whose buffer was detached, or shrank below it, reads as 0 bytes. The typed arrays'
   // own iterator throws on such a view, and on no other, when values() makes it and when it's
@@ -26,8 +22,26 @@ export function checkBytes(value: unknown, name: string): asserts value is Uint8
   try {
     Uint8Array.prototype.values.call(value).next();
   } catch {
-    throw new ThresholdError("InvalidArgument", `${name} is detached or out of bounds`);
+    return "is detached or out of bounds";
   }
+  return undefined;
+}
+
+/**
+ * Throws InvalidArgument unless `value` is a Uint8Array that can be read in full. A Buffer
+ * passes, and so do a subclass and a Uint8Array from another realm. Call it in the same
+ * synchronous run as the read: across an await, the caller can detach the buffer or shrink it.
+ */
+export function checkBytes(value: unknown, name: string): asserts value is Uint8Array {
+  const problem = unreadable(value);
+  if (problem !== undefined) {
+    throw new ThresholdError("InvalidArgument", `${name} ${problem}`);
+  }
+}
+
+/** Whether `value` passes `checkBytes`, for a caller that lists every failing value. */
+export function isReadableBytes(value: unknown): value is Uint8Array {
+  return unreadable(value) === undefined;
 }
 
 /**
