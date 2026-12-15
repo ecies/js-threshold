@@ -1,8 +1,8 @@
 // SPEC.md's procedures, written from its text on noble and shamir-secret-sharing directly,
 // independent of src/. The builder lets a test play a dishonest encryptor; the opener runs
-// the honest path without SPEC.md's checks, or, for a secp256k1 E, the path of an
-// implementation that takes S as E's bytes. encryptInputFaults lists the rules of encrypt's
-// step 1 that an input breaks.
+// the unwrapping steps without E's checks on x25519 and ed25519, and on secp256k1 skips the
+// checks a Reading names, as an implementation without them would. encryptInputFaults lists
+// the rules of encrypt's step 1 that an input breaks.
 
 import { gcm } from "@noble/ciphers/aes";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha";
@@ -188,6 +188,8 @@ export function canonicalKeyOf(suite: Suite, secretKey: Uint8Array): Uint8Array 
 const bigEndian = (bytes: Uint8Array) =>
   bytes.reduce((n, b) => (n << 8n) | BigInt(b), 0n);
 const littleEndian = (bytes: Uint8Array) => bigEndian(Uint8Array.from(bytes).reverse());
+export const bigEndian32 = (n: bigint) => hexToBytes(n.toString(16).padStart(64, "0"));
+const littleEndian32 = (n: bigint) => bigEndian32(n).reverse();
 
 function power(base: bigint, exponent: bigint, modulus: bigint): bigint {
   let result = 1n;
@@ -354,38 +356,198 @@ function layout(suite: Suite, envelope: Uint8Array) {
   };
 }
 
-// a secp256k1 E as an implementation without E's check might read it: each coordinate
-// modulo p. The prefix byte must still match the length.
-function lenientSecp256k1Point(E: Uint8Array) {
-  const p = SECP256K1_PRIME;
-  if (E.length === 65) {
-    if (E[0] !== 0x04) {
-      throw new Error("not an uncompressed SEC1 point");
-    }
-    const point = secp256k1.Point.fromAffine({
-      x: bigEndian(E.subarray(1, 33)) % p,
-      y: bigEndian(E.subarray(33)) % p,
-    });
-    point.assertValidity();
-    return point;
+/** A point (x, y) modulo secp256k1's prime: on secp256k1, or on another curve y² = x³ + b. */
+export interface AffinePoint {
+  readonly x: bigint;
+  readonly y: bigint;
+}
+
+const fp = (n: bigint) => ((n % SECP256K1_PRIME) + SECP256K1_PRIME) % SECP256K1_PRIME;
+
+/** b of the curve y² = x³ + b that the point lies on: 7 on secp256k1. */
+export const curveB = ({ x, y }: AffinePoint): bigint => fp(y * y - x ** 3n);
+
+// a + b by the affine formulas, which don't use b, so they add on the points' own curve.
+// undefined is the point at infinity.
+function affineAdd(
+  a: AffinePoint | undefined,
+  b: AffinePoint | undefined
+): AffinePoint | undefined {
+  if (a === undefined || b === undefined) {
+    return a ?? b;
   }
-  const x = bigEndian(E.subarray(1)) % p;
-  return secp256k1.Point.fromBytes(
-    concat(E.subarray(0, 1), hexToBytes(x.toString(16).padStart(64, "0")))
-  );
+  const inverse = (n: bigint) => power(fp(n), SECP256K1_PRIME - 2n, SECP256K1_PRIME);
+  let slope: bigint;
+  if (a.x !== b.x) {
+    slope = fp((b.y - a.y) * inverse(b.x - a.x));
+  } else if (fp(a.y + b.y) !== 0n) {
+    slope = fp(3n * a.x * a.x * inverse(2n * a.y));
+  } else {
+    return undefined;
+  }
+  const x = fp(slope * slope - a.x - b.x);
+  return { x, y: fp(slope * (a.x - x) - a.y) };
 }
 
 /**
- * The holder's share, in the share format, by SPEC.md's unwrapping steps. It skips the
- * checks, so it also opens a wrapped share whose E decryptShare must reject: it reads a
- * secp256k1 coordinate modulo p. With `sAsGiven`, it takes a secp256k1 S as E's bytes
- * rather than re-encoding the point.
+ * sk·point by the affine formulas, on the point's own curve: for a point off secp256k1, the
+ * sk·E of an implementation that skips the curve check and whose formulas don't use b.
+ */
+export function affineMultiply(point: AffinePoint, secretKey: Uint8Array): AffinePoint {
+  const k = bigEndian(secretKey);
+  let product: AffinePoint | undefined;
+  for (let bit = k.toString(2).length - 1; bit >= 0; bit--) {
+    product = affineAdd(product, product);
+    if ((k >> BigInt(bit)) & 1n) {
+      product = affineAdd(product, point);
+    }
+  }
+  if (product === undefined) {
+    throw new Error("sk·point is the point at infinity");
+  }
+  return product;
+}
+
+// sk·point in Jacobian coordinates, by formulas that don't use b either (dbl-2009-l and
+// madd-2007-bl, for a = 0). The reader uses these rather than affineMultiply, so that a
+// change to the generator's arithmetic shows as a share that doesn't open.
+function jacobianMultiply(point: AffinePoint, secretKey: Uint8Array): AffinePoint {
+  const k = bigEndian(secretKey);
+  let [X, Y, Z] = [point.x, point.y, 1n];
+  for (let bit = k.toString(2).length - 2; bit >= 0; bit--) {
+    const xx = fp(X * X);
+    const yy = fp(Y * Y);
+    const yyyy = fp(yy * yy);
+    const d = fp(2n * ((X + yy) ** 2n - xx - yyyy));
+    const e = fp(3n * xx);
+    const doubledX = fp(e * e - 2n * d);
+    [X, Y, Z] = [doubledX, fp(e * (d - doubledX) - 8n * yyyy), fp(2n * Y * Z)];
+    if ((k >> BigInt(bit)) & 1n) {
+      const zz = fp(Z * Z);
+      const h = fp(point.x * zz - X);
+      const hh = fp(h * h);
+      const i = fp(4n * hh);
+      const j = fp(h * i);
+      const r = fp(2n * (point.y * Z * zz - Y));
+      const v = fp(X * i);
+      const sumX = fp(r * r - j - 2n * v);
+      [X, Y, Z] = [sumX, fp(r * (v - sumX) - 2n * Y * j), fp((Z + h) ** 2n - zz - hh)];
+    }
+  }
+  if (Z === 0n) {
+    throw new Error("sk·point is the point at infinity");
+  }
+  const inverse = power(Z, SECP256K1_PRIME - 2n, SECP256K1_PRIME);
+  return { x: fp(X * inverse ** 2n), y: fp(Y * inverse ** 3n) };
+}
+
+/** The point as SEC1 encodes it, compressed or uncompressed, on its curve or off it. */
+export function sec1({ x, y }: AffinePoint, compressed: boolean): Uint8Array {
+  return compressed
+    ? concat(Uint8Array.of(0x02 | Number(y & 1n)), bigEndian32(x))
+    : concat(Uint8Array.of(0x04), bigEndian32(x), bigEndian32(y));
+}
+
+/**
+ * The checks on a secp256k1 E that decryptShareBySpec skips, as an implementation without
+ * them would, and how it derives S. By default it skips none.
+ */
+export interface Reading {
+  /** read a coordinate of p or more modulo p */
+  readonly aboveP?: boolean;
+  /** take a point off the curve, and multiply it by formulas that don't use b */
+  readonly offCurve?: boolean;
+  /**
+   * take a prefix that doesn't match E's length. In 65 bytes, the hybrid 0x06 or 0x07 reads
+   * as 0x04 if its low bit is y's parity. In 33 bytes, any prefix gives y's parity: its low
+   * bit, or with "0x02 is even", odd for every prefix but 0x02.
+   */
+  readonly anyPrefix?: "low bit" | "0x02 is even";
+  /** take S as E's bytes, rather than re-encoding the point */
+  readonly sAsGiven?: boolean;
+}
+
+// a secp256k1 E as an implementation that skips the checks `reading` names reads it. A
+// compressed E's y is the square root that p ≡ 3 (mod 4) allows, (x³ + 7)^((p + 1)/4), of
+// the parity the prefix gives. Where x³ + 7 isn't a square, that's a root of −(x³ + 7), off
+// the curve.
+export function secp256k1PointOf(E: Uint8Array, reading: Reading): AffinePoint {
+  const p = SECP256K1_PRIME;
+  const prefix = E[0];
+  const x = bigEndian(E.subarray(1, 33));
+  let y: bigint;
+  if (E.length === 65) {
+    y = bigEndian(E.subarray(33));
+    const isHybrid =
+      (prefix === 0x06 || prefix === 0x07) && BigInt(prefix & 1) === (y & 1n);
+    if (prefix !== 0x04 && !(reading.anyPrefix && isHybrid)) {
+      throw new Error("not an uncompressed SEC1 point");
+    }
+  } else {
+    if (prefix !== 0x02 && prefix !== 0x03 && !reading.anyPrefix) {
+      throw new Error("not a compressed SEC1 point");
+    }
+    const isOdd =
+      reading.anyPrefix === "0x02 is even" ? prefix !== 0x02 : (prefix & 1) === 1;
+    const root = power(x ** 3n + 7n, (p + 1n) / 4n, p);
+    y = (root & 1n) === BigInt(isOdd) ? root : fp(-root);
+  }
+  if ((x >= p || y >= p) && !reading.aboveP) {
+    throw new Error("a coordinate not below p");
+  }
+  const point = { x: x % p, y: y % p };
+  if (curveB(point) !== 7n && !reading.offCurve) {
+    throw new Error("not on the curve");
+  }
+  return point;
+}
+
+// RFC 7748's X25519: it masks bit 255 of u and reduces u modulo p. Unlike noble's, it
+// returns the all-zero output of a small-order u rather than refusing it.
+function x25519Shared(secretKey: Uint8Array, uBytes: Uint8Array): Uint8Array {
+  const p = CURVE25519_PRIME;
+  const mod = (n: bigint) => ((n % p) + p) % p;
+  const clamped = Uint8Array.from(secretKey);
+  clamped[0] &= 248;
+  clamped[31] &= 127;
+  clamped[31] |= 64;
+  const k = littleEndian(clamped);
+  const u = (littleEndian(uBytes) % BIT_255) % p;
+  let [x2, z2, x3, z3] = [1n, 0n, u, 1n];
+  let swap = 0n;
+  for (let t = 254n; t >= 0n; t--) {
+    const bit = (k >> t) & 1n;
+    if (swap !== bit) {
+      [x2, x3, z2, z3] = [x3, x2, z3, z2];
+    }
+    swap = bit;
+    const aa = mod((x2 + z2) ** 2n);
+    const bb = mod((x2 - z2) ** 2n);
+    const e = aa - bb;
+    const da = mod((x3 - z3) * (x2 + z2));
+    const cb = mod((x3 + z3) * (x2 - z2));
+    x3 = mod((da + cb) ** 2n);
+    z3 = mod(u * (da - cb) ** 2n);
+    x2 = mod(aa * bb);
+    z2 = mod(e * (aa + 121665n * e));
+  }
+  if (swap === 1n) {
+    [x2, z2] = [x3, z3];
+  }
+  return littleEndian32(mod(x2 * power(z2, p - 2n, p)));
+}
+
+/**
+ * The holder's share, in the share format, by SPEC.md's unwrapping steps. It skips E's checks
+ * on x25519, and on ed25519 all but noble's decoding (canonical, on the curve), so it also
+ * opens a wrapped share whose E decryptShare must reject: X25519 masks bit 255 and reduces u,
+ * and a small-order u gives Z = 0. On secp256k1 it skips the checks `reading` names.
  */
 export function decryptShareBySpec(
   suite: Suite,
   secretKey: Uint8Array,
   envelope: Uint8Array,
-  sAsGiven = false
+  reading: Reading = {}
 ): Uint8Array {
   const { n, prelude } = layout(suite, envelope);
   const own = fingerprint(canonicalKeyOf(suite, secretKey));
@@ -404,12 +566,17 @@ export function decryptShareBySpec(
   let S: Uint8Array;
   let Z: Uint8Array;
   if (suite.ellipticCurve === "secp256k1") {
-    const point = lenientSecp256k1Point(E);
-    S = sAsGiven ? E : point.toBytes(suite.isHkdfKeyCompressed);
-    Z = point.multiply(bigEndian(secretKey)).toBytes(suite.isHkdfKeyCompressed);
+    const point = secp256k1PointOf(E, reading);
+    // on the curve, every formula gives the same sk·E
+    const product =
+      curveB(point) === 7n
+        ? secp256k1.Point.fromAffine(point).multiply(bigEndian(secretKey)).toAffine()
+        : jacobianMultiply(point, secretKey);
+    S = reading.sAsGiven ? E : sec1(point, suite.isHkdfKeyCompressed);
+    Z = sec1(product, suite.isHkdfKeyCompressed);
   } else if (suite.ellipticCurve === "x25519") {
     S = E;
-    Z = x25519.getSharedSecret(secretKey, E);
+    Z = x25519Shared(secretKey, E);
   } else {
     S = E;
     Z = ed25519.Point.fromBytes(E).multiply(ed25519Scalar(secretKey)).toBytes();

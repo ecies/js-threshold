@@ -14,14 +14,20 @@ import { combine as interpolate } from "shamir-secret-sharing";
 import type { ErrorCode } from "../../src";
 import type { Suite } from "../../src/suites";
 import {
+  affineMultiply,
+  bigEndian32,
   build,
   canonicalKeyOf,
   concat,
+  curveB,
   decryptShareBySpec,
   type Ephemeral,
   ed25519Scalar,
   encryptInputFaults,
   ephemeralOf,
+  type Reading,
+  sec1,
+  secp256k1PointOf,
 } from "./reference";
 import { hex, SPEC_SUITES } from "./spec-suites";
 
@@ -501,7 +507,6 @@ function parseFailures(f: Failures, base: Built): void {
   );
 }
 
-const bigEndian32 = (n: bigint) => hexToBytes(n.toString(16).padStart(64, "0"));
 const GROUP_ORDER = bigEndian32(secp256k1.Point.Fn.ORDER);
 const SECP256K1_PRIME = secp256k1.Point.Fp.ORDER;
 
@@ -608,55 +613,203 @@ async function decryptShareFailures(
   f.decryptShare(secp, "E off the curve", "ShareDecryptionFailed", offCurve);
 
   // Wrapped share 0 sealed under the key that E gives with the holder's secret key, by
-  // SPEC.md's steps: on x25519 and ed25519, S is E as given, X25519 masks bit 255, and
-  // ed25519's s is reduced. An implementation that derives the key that way, but checks E
-  // neither itself nor in its ECIES library, unwraps it.
-  //
-  // A secp256k1 coordinate of p or more is reduced modulo p: x or y in an uncompressed E,
-  // and x in a compressed one. One vector re-encodes the reduced point as S, as SPEC.md's
-  // Unwrapping and eciesjs do. Where E and S have the same form, so that an honest S is E's
-  // bytes, another takes S as E's bytes. Each opens under its own S only.
-  const atOne = pointsAtOne();
-  for (const base of [secp, ...compressedE]) {
+  // SPEC.md's steps: on x25519 and ed25519, S is E as given, X25519 masks bit 255 and reduces
+  // u, and ed25519's s is reduced. An implementation that derives the key that way, but
+  // checks E neither itself nor in its ECIES library, unwraps it. Each share must open by
+  // those steps without E's checks.
+  const unwrapsWithoutChecks = (
+    base: Built,
+    what: string,
+    envelope: Uint8Array,
+    reading: Reading = {}
+  ) => {
     const { suite } = base.shape;
-    const holder = base.secretKeys[0];
-    const compressed = suite.isEphemeralKeyCompressed;
-    const coordinates: readonly ("x" | "y")[] = compressed ? ["x"] : ["x", "y"];
-    const sWays = compressed === suite.isHkdfKeyCompressed ? [false, true] : [false];
-    for (const coordinate of coordinates) {
-      const point = atOne[coordinate];
-      const E = compressed ? compressedPlusPrime(point) : plusPrime(point, coordinate);
-      if (parses(() => secp256k1.Point.fromBytes(E))) {
-        throw new Error(`${base.name}: E with ${coordinate} = p + 1 still parses`);
+    if (!parses(() => decryptShareBySpec(suite, base.secretKeys[0], envelope, reading))) {
+      throw new Error(`${base.name}: ${what}: doesn't open by SPEC.md's steps`);
+    }
+    f.decryptShare(base, what, "ShareDecryptionFailed", envelope);
+  };
+
+  // A secp256k1 E that breaks one of E's rules reads, without that rule's check, as a point,
+  // given here as S and Z in the HKDF input's form. One vector re-encodes that point as S, as
+  // SPEC.md's Unwrapping and eciesjs do. Where E has S's length but other bytes, another
+  // takes S as E's bytes. Each opens under its own S only, and under its own reading: not
+  // with E's checks, nor under the readings in `notUnder`.
+  const badSecpE = async (
+    base: Built,
+    what: string,
+    wrappedAs: string,
+    E: Uint8Array,
+    { S: reEncoded, Z }: { readonly S: Uint8Array; readonly Z: Uint8Array },
+    reading: Reading,
+    notUnder: readonly Reading[] = []
+  ) => {
+    const { suite } = base.shape;
+    if (parses(() => secp256k1.Point.fromBytes(E))) {
+      throw new Error(`${base.name}: ${what}: E still parses`);
+    }
+    const isReEncoded = bytesToHex(E) === bytesToHex(reEncoded);
+    const sWays = E.length === reEncoded.length && !isReEncoded ? [false, true] : [false];
+    for (const sAsGiven of sWays) {
+      const label = isReEncoded
+        ? what
+        : `${what} and S ${sAsGiven ? "as given" : "re-encoded"}`;
+      const S = sAsGiven ? E : reEncoded;
+      const { envelope } = await variant(base, label, undefined, {
+        ephemeral0: { E, S, Z },
+      });
+      const holder = base.secretKeys[0];
+      const other = { ...reading, sAsGiven: !sAsGiven };
+      if (
+        !isReEncoded &&
+        parses(() => decryptShareBySpec(suite, holder, envelope, other))
+      ) {
+        throw new Error(`${base.name}: ${label}: opens under the other S too`);
       }
-      const reEncoded = point.toBytes(suite.isHkdfKeyCompressed);
-      const Z = secp256k1.getSharedSecret(holder, reEncoded, suite.isHkdfKeyCompressed);
-      for (const sAsGiven of sWays) {
-        const how = sAsGiven ? "as given" : "re-encoded";
-        const what = `E with ${coordinate} = p + 1 and S ${how}`;
-        const S = sAsGiven ? E : reEncoded;
-        const { envelope } = await variant(base, what, undefined, {
-          ephemeral0: { E, S, Z },
-        });
-        const opens = (asGiven: boolean) =>
-          parses(() => decryptShareBySpec(suite, holder, envelope, asGiven));
-        if (!opens(sAsGiven) || opens(!sAsGiven)) {
-          throw new Error(`${base.name}: ${what}: doesn't open under its own S alone`);
+      unwrapsWithoutChecks(base, `${label}, ${wrappedAs}`, envelope, {
+        ...reading,
+        sAsGiven,
+      });
+      for (const wrong of [{}, ...notUnder]) {
+        if (
+          parses(() =>
+            decryptShareBySpec(suite, holder, envelope, { ...wrong, sAsGiven })
+          )
+        ) {
+          throw new Error(`${base.name}: ${label}: opens without its reading too`);
         }
-        f.decryptShare(
-          base,
-          `${what}, the share wrapped as if ${coordinate} were 1`,
-          "ShareDecryptionFailed",
-          envelope
-        );
       }
     }
+  };
+
+  // S and Z for an E that reads as `point`, on the curve
+  const keysOf = (base: Built, point: typeof secp256k1.Point.BASE) => {
+    const compressed = base.shape.suite.isHkdfKeyCompressed;
+    const S = point.toBytes(compressed);
+    return { S, Z: secp256k1.getSharedSecret(base.secretKeys[0], S, compressed) };
+  };
+
+  // A coordinate of p or more, read modulo p: x or y in an uncompressed E, and x in a
+  // compressed one.
+  const atOne = pointsAtOne();
+  for (const base of [secp, ...compressedE]) {
+    const compressed = base.shape.suite.isEphemeralKeyCompressed;
+    const coordinates: readonly ("x" | "y")[] = compressed ? ["x"] : ["x", "y"];
+    for (const coordinate of coordinates) {
+      const point = atOne[coordinate];
+      await badSecpE(
+        base,
+        `E with ${coordinate} = p + 1`,
+        `the share wrapped as if ${coordinate} were 1`,
+        compressed ? compressedPlusPrime(point) : plusPrime(point, coordinate),
+        keysOf(base, point),
+        { aboveP: true }
+      );
+    }
   }
+
+  // Off the curve. 5³ + 7 = 132 isn't a square modulo p, so no point has x = 5, and the
+  // square root (x³ + 7)^((p + 1)/4) gives a root of −132 instead. So (5, y) lies on
+  // y² = x³ − 257, where formulas that don't use b, such as the affine ones, multiply it.
+  // It's E uncompressed, and the point that a compressed x = 5 reads as.
+  // The compressed vectors' names say y is that root itself, and their E's prefix 0x02 says
+  // y is even.
+  const Fp = secp256k1.Point.Fp;
+  const root = Fp.pow(132n, (Fp.ORDER + 1n) / 4n);
+  const atFive = { x: 5n, y: root };
+  if (atFive.y & 1n) {
+    throw new Error("y at x = 5 is odd, so the prefix 0x02 doesn't give it");
+  }
+  if (Fp.sqr(atFive.y) !== Fp.neg(132n)) {
+    throw new Error("(5, y) isn't on y² = x³ − 257");
+  }
+  // the affine formulas give noble's product on the curve, and stay on the point's curve off it
+  const [sk] = secp.secretKeys;
+  if (
+    bytesToHex(sec1(affineMultiply(atOne.x.toAffine(), sk), true)) !==
+    bytesToHex(secp256k1.getSharedSecret(sk, atOne.x.toBytes(true), true))
+  ) {
+    throw new Error("the affine formulas don't give noble's product");
+  }
+  const atFiveKeysOf = (base: Built) => {
+    const compressed = base.shape.suite.isHkdfKeyCompressed;
+    const product = affineMultiply(atFive, base.secretKeys[0]);
+    if (curveB(product) !== curveB(atFive)) {
+      throw new Error("sk·(5, y) isn't on y² = x³ − 257");
+    }
+    return { S: sec1(atFive, compressed), Z: sec1(product, compressed) };
+  };
+  const byFormulas = "by formulas that don't use b";
+  await badSecpE(
+    secp,
+    "E off the curve at x = 5",
+    `the share wrapped under sk·E ${byFormulas}`,
+    sec1(atFive, false),
+    atFiveKeysOf(secp),
+    { offCurve: true }
+  );
+  for (const base of compressedE) {
+    await badSecpE(
+      base,
+      "E with no point at x = 5",
+      `the share wrapped as if y were 132^((p + 1)/4), ${byFormulas}`,
+      sec1(atFive, true),
+      atFiveKeysOf(base),
+      { offCurve: true }
+    );
+  }
+
+  // E's form, with the point at x = 1, whose y is even: the hybrid prefix 0x06 in 65 bytes,
+  // read as 0x04, and 0x04 in 33 bytes. A decoder that takes y's parity from the prefix's low
+  // bit reads that 0x04 as 0x02. One that takes every prefix but 0x02 as odd reads it as
+  // 0x03, the point with odd y.
+  const xIsOne = atOne.x;
+  await badSecpE(
+    secp,
+    "E with the hybrid prefix 0x06",
+    "the share wrapped as if the prefix were 0x04",
+    edited(xIsOne.toBytes(false), (b) => {
+      b[0] = 0x06;
+    }),
+    keysOf(secp, xIsOne),
+    { anyPrefix: "low bit" }
+  );
+  // A decoder that takes a hybrid prefix checks it against y's parity, so it refuses 0x07
+  // with this even y, and the 0x06 vector covers 0x07.
+  const oddPrefixEvenY = edited(xIsOne.toBytes(false), (b) => {
+    b[0] = 0x07;
+  });
+  if (parses(() => secp256k1PointOf(oddPrefixEvenY, { anyPrefix: "low bit" }))) {
+    throw new Error("the reader takes a hybrid prefix that doesn't match y's parity");
+  }
+  const parities = [
+    { y: "even", point: xIsOne, prefix: "0x02", anyPrefix: "low bit" },
+    { y: "odd", point: xIsOne.negate(), prefix: "0x03", anyPrefix: "0x02 is even" },
+  ] as const;
+  for (const row of parities) {
+    const { y, point, prefix, anyPrefix } = row;
+    const notUnder = parities
+      .filter((r) => r !== row)
+      .map((r) => ({ anyPrefix: r.anyPrefix }));
+    for (const base of compressedE) {
+      await badSecpE(
+        base,
+        `E with the prefix 0x04 in 33 bytes for ${y} y`,
+        `the share wrapped as if the prefix were ${prefix}`,
+        edited(xIsOne.toBytes(true), (b) => {
+          b[0] = 0x04;
+        }),
+        keysOf(base, point),
+        { anyPrefix },
+        notUnder
+      );
+    }
+  }
+
   const zero = new Uint8Array(32);
-  f.decryptShare(
+  unwrapsWithoutChecks(
     x,
     "E of small order (u = 0), the share wrapped under Z = 0",
-    "ShareDecryptionFailed",
     (
       await variant(x, "E of small order", undefined, {
         ephemeral0: { E: zero, S: zero, Z: zero },
@@ -672,10 +825,9 @@ async function decryptShareFailures(
   const highBit = edited(honestX.E, (b) => {
     b[31] |= 0x80;
   });
-  f.decryptShare(
+  unwrapsWithoutChecks(
     x,
     "E with bit 255 set, the share wrapped as if it were clear",
-    "ShareDecryptionFailed",
     (
       await variant(x, "E with bit 255 set", undefined, {
         ephemeral0: { E: highBit, S: highBit, Z: honestX.Z },
@@ -689,10 +841,9 @@ async function decryptShareFailures(
     b[0] = 0xf6;
     b[31] = 0x7f;
   });
-  f.decryptShare(
+  unwrapsWithoutChecks(
     x,
     "E above the prime (u = p + 9), the share wrapped as if it were 9",
-    "ShareDecryptionFailed",
     (
       await variant(x, "E above the prime", undefined, {
         ephemeral0: {
@@ -707,10 +858,9 @@ async function decryptShareFailures(
   const identity = edited(new Uint8Array(32), (b) => {
     b[0] = 1;
   });
-  f.decryptShare(
+  unwrapsWithoutChecks(
     ed,
     "E the identity point, the share wrapped under Z = the identity",
-    "ShareDecryptionFailed",
     (
       await variant(ed, "E the identity point", undefined, {
         ephemeral0: { E: identity, S: identity, Z: identity },
@@ -726,10 +876,9 @@ async function decryptShareFailures(
     throw new Error("E + T is still in the prime-order subgroup");
   }
   const holderPoint = mixed.multiply(ed25519Scalar(ed.secretKeys[0]));
-  f.decryptShare(
+  unwrapsWithoutChecks(
     ed,
     "E with a small-order component, the share wrapped under Z = [s]·E with s reduced",
-    "ShareDecryptionFailed",
     (
       await variant(ed, "E with a small-order component", undefined, {
         ephemeral0: { E: mixed.toBytes(), S: mixed.toBytes(), Z: holderPoint.toBytes() },
