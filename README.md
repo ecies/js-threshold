@@ -52,6 +52,10 @@ console.log(decoder.decode(plaintext)); // API_KEY=sk-123
 
 ## API
 
+Each key, envelope, share, `plaintext` and `aad` is a byte array: a `Uint8Array` that can be read in full. A `Buffer` or another subclass works, and so does a plain `Uint8Array` from another realm, such as an iframe. A subclass from another realm fails with `InvalidArgument`, since noble refuses it. A Node `Buffer` under Jest's jsdom environment is one.
+
+`options`, `options.aad` and `options.config` can each be left out. A `null` counts as left out too, though the TypeScript types don't allow it.
+
 ### `encrypt(recipients, threshold, plaintext, options?): Promise<Uint8Array>`
 
 Encrypts `plaintext` so that any `threshold` of the `recipients`, together, can open it. Returns the envelope.
@@ -77,7 +81,7 @@ Each failure below throws a `ThresholdError`, and its `code` says why. For a sha
 
 | `code` | Cause |
 |---|---|
-| `InvalidArgument` | An argument is invalid: a config that matches no suite, K or N out of range, an invalid or repeated public key, an invalid secret key, or an `envelope`, share, `plaintext` or `aad` that isn't a byte array. |
+| `InvalidArgument` | An argument is invalid: `options` or a config that isn't an object, or is an array, an `ArrayBuffer`, a `SharedArrayBuffer` or a view of one, a config that matches no suite, `recipients` or `shares` that isn't an array, more than 255 shares, K or N out of range, an invalid or repeated public key, an invalid secret key, or a key, `envelope`, share, `plaintext` or `aad` that isn't a byte array. A hole in `recipients` or `shares` counts as an element that isn't a byte array. A browser page that isn't cross-origin isolated has no `SharedArrayBuffer` global, so there a `SharedArrayBuffer` passes as `options` or a config. |
 | `MalformedEnvelope` | The envelope is too short, its K is out of range, or two of its recipient entries repeat a fingerprint or commitment. |
 | `UnsupportedVersion` | The envelope's version isn't 1. |
 | `UnsupportedSuite` | The envelope's suite isn't one this version knows. |

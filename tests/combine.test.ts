@@ -3,7 +3,13 @@ import { Buffer } from "node:buffer";
 import { combine as interpolate, split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
-import { combine, decryptShare, type ErrorCode, encrypt } from "../src";
+import {
+  type CombineOptions,
+  combine,
+  decryptShare,
+  type ErrorCode,
+  encrypt,
+} from "../src";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { keyPairs } from "./helpers/keys";
 import { build, concat } from "./helpers/reference";
@@ -61,6 +67,22 @@ describe("combine rejects shares, naming every failing position", () => {
     expect(await positionsOf(() => combine(envelope, input))).toEqual({
       code: "InvalidArgument",
       positions: [1, 3, 4],
+    });
+  });
+
+  // A caller that sets shares[i] for each holder who answers leaves a hole for each who
+  // doesn't. The garbled share would fail at step 5, if the holes didn't fail first.
+  it("InvalidArgument: a hole, as for undefined", async () => {
+    const { envelope, shares } = await opened();
+    const [, s1, s2] = shares;
+    const input: Uint8Array[] = [];
+    input[1] = s1;
+    input[3] = garbled(s2);
+    input.length = 5;
+
+    expect(await positionsOf(() => combine(envelope, input))).toEqual({
+      code: "InvalidArgument",
+      positions: [0, 2, 4],
     });
   });
 
@@ -185,11 +207,34 @@ describe("combine", () => {
       "too short, with a share that isn't bytes": await codeOf(() =>
         combine(envelope.subarray(0, 40), [notBytes])
       ),
+      "too short, with shares that aren't an array": await codeOf(() =>
+        combine(envelope.subarray(0, 40), notBytes as unknown as Uint8Array[])
+      ),
     }).toEqual({
       "not bytes": "InvalidArgument",
       "too short": "MalformedEnvelope",
       "too short, with a share that isn't bytes": "MalformedEnvelope",
+      "too short, with shares that aren't an array": "MalformedEnvelope",
     });
+  });
+
+  // SPEC.md's combine takes the aad as an argument, which the options carry
+  it("reads and checks its options before the envelope", async () => {
+    const { envelope, shares } = await opened();
+    const tooShort = envelope.subarray(0, 40);
+    const notBytes = "prod/app.env" as unknown as Uint8Array;
+    const notOptions = "prod/app.env" as unknown as CombineOptions;
+    const throwing = {
+      get aad(): Uint8Array {
+        throw new Error("no aad");
+      },
+    };
+    expect(await codeOf(() => combine(tooShort, shares, notOptions))).toBe(
+      "InvalidArgument"
+    );
+    await expect(combine(tooShort, shares, throwing)).rejects.toThrow("no aad");
+    // before the envelope's byte check too, which would fail with InvalidArgument
+    await expect(combine(notBytes, shares, throwing)).rejects.toThrow("no aad");
   });
 
   it("checks the aad at step 12, after the envelope and the shares", async () => {
@@ -215,6 +260,57 @@ describe("combine", () => {
     const opening = combine(bytes, shares);
     bytes.fill(0);
     expect(await opening).toEqual(PLAINTEXT);
+  });
+
+  // No envelope has more than 255 recipients, and no two shares may name the same one, so more
+  // shares can't open it. A sparse array can be far longer than the shares in it.
+  it("rejects more than 255 shares as InvalidArgument, before it reads any", async () => {
+    const { envelope, shares } = await opened();
+    let reads = 0;
+    const counted = (length: number) => {
+      const out: Uint8Array[] = [];
+      for (let i = 0; i < length; i++) {
+        Object.defineProperty(out, i, {
+          get: () => {
+            reads++;
+            return shares[0];
+          },
+          enumerable: true,
+        });
+      }
+      return out;
+    };
+
+    const tooMany = await thresholdErrorOf(() => combine(envelope, counted(256)));
+    const readsOfTooMany = reads;
+    const most = await thresholdErrorOf(() => combine(envelope, counted(255)));
+
+    expect({
+      256: [tooMany.code, tooMany.positions, readsOfTooMany],
+      255: [most.code, most.positions?.length, reads - readsOfTooMany],
+    }).toEqual({
+      256: ["InvalidArgument", undefined, 0],
+      255: ["DuplicateShare", 254, 255],
+    });
+  });
+
+  // An element can be a getter that returns another value at each read. The second value
+  // here passes the shape check, then fails in noble if it's ever hashed.
+  it("reads each share once", async () => {
+    const { envelope, shares } = await opened();
+    const reads = [shares[1], Uint16Array.from(shares[1]) as unknown as Uint8Array];
+    const input = [shares[0]];
+    Object.defineProperty(input, 1, { get: () => reads.shift(), enumerable: true });
+
+    expect(await combine(envelope, input)).toEqual(PLAINTEXT);
+  });
+
+  // map and filter build an Array subclass's results in that subclass, and
+  // shamir-secret-sharing refuses an array whose constructor isn't Array
+  it("opens shares given as an Array subclass", async () => {
+    class Shares extends Array<Uint8Array> {}
+    const { envelope, shares } = await opened();
+    expect(await combine(envelope, Shares.from(shares.slice(0, 2)))).toEqual(PLAINTEXT);
   });
 
   it("rejects the wrong aad as DecryptionFailed", async () => {

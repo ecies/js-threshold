@@ -232,11 +232,13 @@ Errors are named after the conditions below. An implementation can report them i
 
 The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty. `combine` also reads the envelope late, at steps 10 and 12, so at step 1 it parses a copy of the envelope. A change to the caller's envelope after step 1 then has no effect.
 
+In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Once checked, a byte string is read through a plain `Uint8Array` over its bytes, so its own `constructor`, `Symbol.species` and `Symbol.iterator` don't change what's read. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
+
 ### encrypt(recipients, K, plaintext, aad, config)
 
 `aad` defaults to empty, and `config` to eciesjs's default `Config`, which is suite `0x01`.
 
-1. **Validate the inputs.** Map `config` to a suite and check 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
+1. **Validate the inputs.** Map `config` to a suite, check that `recipients` is a list of byte strings, and check 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
 2. **Draw the random values.** Draw `dk` and split it into N shares with threshold K. Then draw each wrap's `e` and nonce, and the content's nonce. An implementation can instead draw each value where it's used.
 3. **Build the prelude.** Compute `keyCheck`, each fingerprint and commitment, then the prelude.
 4. **Wrap the shares.** Wrap each share with its `wrapAD_i`, then append the wrapped shares to make the header.
@@ -273,10 +275,10 @@ On every path, zero the unwrapped share's copies that aren't returned, as far as
 
 `aad` defaults to empty.
 
-A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`InvalidArgument` at step 2, `MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
+A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`InvalidArgument` for a share at step 2, `MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
 
 1. **Parse** a copy of the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
-2. **Check the shape.** First, each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
+2. **Check the shape.** First, `shares` must be a list of at most 255 shares. Otherwise: `InvalidArgument`, with no positions. A longer list can't pass step 6, since N ≤ 255. Then each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
 3. **Check the envelope id.** Each share's id must match this envelope's. Otherwise: `WrongEnvelope`.
 4. **Check the index and x-coordinate.** Each share's index must be below N, and its x-coordinate must not be 0. Otherwise: `MalformedShare`.
 5. **Check the commitments.** Each share must match `commitment_i` for the index `i` it names. Otherwise: `CommitmentMismatch`.

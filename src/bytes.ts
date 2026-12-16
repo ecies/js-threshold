@@ -1,19 +1,42 @@
 import { ThresholdError } from "./errors";
 
-// The typed arrays' Symbol.toStringTag getter returns a typed array's own type name, and
-// undefined for anything else. A `constructor` or Symbol.toStringTag set on the value doesn't
-// change it, and it runs none of the caller's code.
-const typedArrayName = (
-  Object.getOwnPropertyDescriptor(
-    Object.getPrototypeOf(Uint8Array.prototype),
-    Symbol.toStringTag
-  ) as PropertyDescriptor
-).get as (this: unknown) => string | undefined;
+// The typed arrays' own getters read a typed array's internal slots. A property set on the
+// value or its prototype doesn't change what they return, and they run none of the caller's
+// code.
+const ownGetter = (key: PropertyKey) =>
+  (
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(Uint8Array.prototype),
+      key
+    ) as PropertyDescriptor
+  ).get as (this: unknown) => unknown;
+// a typed array's own type name, and undefined for anything else
+const typedArrayName = ownGetter(Symbol.toStringTag) as (
+  this: unknown
+) => string | undefined;
+const bufferOf = ownGetter("buffer") as (this: Uint8Array) => ArrayBufferLike;
+const byteOffsetOf = ownGetter("byteOffset") as (this: Uint8Array) => number;
+const lengthOf = ownGetter("length") as (this: Uint8Array) => number;
+
+// noble's isBytes, which @ecies/ciphers copies: a Uint8Array from this realm, a subclass such
+// as Buffer included, or a typed array whose constructor is named Uint8Array, as a plain
+// Uint8Array from another realm is. A subclass from another realm is neither. Reading
+// `constructor` can run the caller's getter, so a throw counts as a refusal.
+function nobleTakes(value: object): boolean {
+  try {
+    return value instanceof Uint8Array || value.constructor.name === "Uint8Array";
+  } catch {
+    return false;
+  }
+}
 
 // What's wrong with `value` as bytes, or undefined if it's a Uint8Array that can be read in full
 function unreadable(value: unknown): string | undefined {
   if (typedArrayName.call(value) !== "Uint8Array") {
     return "must be a Uint8Array";
+  }
+  if (!nobleTakes(value as object)) {
+    return "must be a plain Uint8Array, or a subclass from this realm";
   }
   // A view whose buffer was detached, or shrank below it, reads as 0 bytes. The typed arrays'
   // own iterator throws on such a view, and on no other, when values() makes it and when it's
@@ -27,21 +50,42 @@ function unreadable(value: unknown): string | undefined {
   return undefined;
 }
 
+// A plain Uint8Array from this realm over the same bytes as `bytes`, with nothing copied. The
+// caller's value can give other bytes to code that reads it through its own methods:
+// subarray() builds its view through the value's constructor and Symbol.species, and
+// Uint8Array.from() runs its Symbol.iterator. The package and noble's key functions do
+// both.
+function plainView(bytes: Uint8Array): Uint8Array {
+  return new Uint8Array(
+    bufferOf.call(bytes),
+    byteOffsetOf.call(bytes),
+    lengthOf.call(bytes)
+  );
+}
+
 /**
- * Throws InvalidArgument unless `value` is a Uint8Array that can be read in full. A Buffer
- * passes, and so do a subclass and a Uint8Array from another realm. Call it in the same
- * synchronous run as the read: across an await, the caller can detach the buffer or shrink it.
+ * A plain view of `value`'s bytes, if it's a Uint8Array that noble takes and that can be read
+ * in full; otherwise InvalidArgument. A Buffer passes, and so do another subclass from this
+ * realm and a plain Uint8Array from another realm. A subclass from another realm fails, since
+ * noble would refuse it. Read the bytes through the view, not through `value`: the view is a
+ * plain Uint8Array from this realm, so the value's own constructor, Symbol.species and
+ * Symbol.iterator don't change what's read. Call it in the same synchronous run as the read:
+ * across an await, the caller can detach the buffer or shrink it.
  */
-export function checkBytes(value: unknown, name: string): asserts value is Uint8Array {
+export function checkBytes(value: unknown, name: string): Uint8Array {
   const problem = unreadable(value);
   if (problem !== undefined) {
     throw new ThresholdError("InvalidArgument", `${name} ${problem}`);
   }
+  return plainView(value as Uint8Array);
 }
 
-/** Whether `value` passes `checkBytes`, for a caller that lists every failing value. */
-export function isReadableBytes(value: unknown): value is Uint8Array {
-  return unreadable(value) === undefined;
+/**
+ * The view `checkBytes` gives, or undefined where it would throw, for a caller that lists
+ * every failing value.
+ */
+export function readableView(value: unknown): Uint8Array | undefined {
+  return unreadable(value) === undefined ? plainView(value as Uint8Array) : undefined;
 }
 
 /**

@@ -1,8 +1,9 @@
 import { equalBytes } from "@noble/ciphers/utils";
 import { combine as interpolate } from "shamir-secret-sharing";
 
-import { checkBytes, isReadableBytes } from "./bytes";
-import { SHAMIR_SHARE_LENGTH } from "./consts";
+import { itemsOf, optionsOf } from "./arguments";
+import { checkBytes, readableView } from "./bytes";
+import { MAX_RECIPIENTS, SHAMIR_SHARE_LENGTH } from "./consts";
 import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
 import { type ErrorCode, ThresholdError } from "./errors";
@@ -23,21 +24,25 @@ export interface CombineOptions {
 export async function combine(
   envelope: Uint8Array,
   shares: readonly Uint8Array[],
-  options: CombineOptions = {}
+  options?: CombineOptions
 ): Promise<Uint8Array> {
-  checkBytes(envelope, "envelope");
+  // SPEC.md's combine takes the aad as an argument, so it's read before step 1. Its bytes are
+  // checked at step 12, where they're used.
+  const aad = optionsOf(options, "options").aad ?? new Uint8Array();
   // It reads the key check, the header and the content after an await, when the caller may
   // have changed their buffer, so it parses a copy. A Buffer's slice() would be a view.
-  const parsed = parseEnvelope(new Uint8Array(envelope));
+  const parsed = parseEnvelope(new Uint8Array(checkBytes(envelope, "envelope")));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
 
+  const views = itemsOf(shares, "shares", MAX_RECIPIENTS).map(readableView);
   rejectAt(
     "InvalidArgument",
-    shares.map((share) => !isReadableBytes(share)),
-    "aren't Uint8Arrays that can be read in full"
+    views.map((view) => view === undefined),
+    "aren't Uint8Arrays that combine accepts"
   );
-  const decoded = shares.map((share) => decodeShare(share));
+  // every one passed the check above
+  const decoded = (views as Uint8Array[]).map((view) => decodeShare(view));
   rejectAt(
     "MalformedShare",
     decoded.map((d) => d === undefined),
@@ -112,7 +117,7 @@ export async function combine(
       parsed.suite,
       dataKey,
       parsed.header,
-      options.aad ?? new Uint8Array(),
+      aad,
       parsed.content
     );
     if (plaintext === undefined) {
