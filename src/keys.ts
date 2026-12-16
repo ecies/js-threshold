@@ -1,21 +1,29 @@
 import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { secp256k1 } from "@noble/curves/secp256k1";
 
+import { CURVE25519_PUBLIC_KEY_LENGTH } from "./consts";
 import type { Suite } from "./suites";
 
 type Curve = Suite["ellipticCurve"];
 
 const SECRET_KEY_LENGTH = 32;
-const CURVE25519_PUBLIC_KEY_LENGTH = 32;
 // 2^255 − 19, the field prime of both x25519 and ed25519
 const CURVE25519_PRIME = 2n ** 255n - 19n;
 // any scalar works for the small-order test, since X25519 clamps it to a multiple of 8
-const SMALL_ORDER_TEST_SCALAR = new Uint8Array(32).fill(1);
+const SMALL_ORDER_TEST_SCALAR = new Uint8Array(SECRET_KEY_LENGTH).fill(1);
 
 /**
  * The canonical public key pk* of a key valid on the curve, or undefined if it isn't valid
  * (SPEC.md, "Keys and fingerprints"). On secp256k1, pk* is the compressed point; on x25519
  * and ed25519, a copy of the key.
+ *
+ * eciesjs must take every key this accepts. wrapShare and unwrapShare pass such a key to
+ * eciesjs and don't catch its errors, so a key it refused would throw a plain Error from
+ * eciesjs or noble, not a ThresholdError. eciesjs 0.5.1 and 0.5.2 refuse no key this
+ * accepts: on secp256k1 and ed25519 they decode with noble's Point.fromBytes, as this does,
+ * and on ed25519 they also refuse, as this does, a point of small order or outside the
+ * prime-order subgroup. On x25519 they rely on noble refusing the all-zero shared secret,
+ * which only a small-order u gives.
  */
 export function canonicalPublicKey(
   curve: Curve,

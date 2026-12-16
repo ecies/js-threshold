@@ -2,7 +2,7 @@
 // consumer whose TypeScript ignores `exports` can't resolve `eciesjs/config`
 import type { ECIES_CONFIG } from "eciesjs";
 
-import { SHAMIR_SHARE_LENGTH, TAG_LENGTH } from "./consts";
+import { CURVE25519_PUBLIC_KEY_LENGTH, SHAMIR_SHARE_LENGTH, TAG_LENGTH } from "./consts";
 
 type Config = typeof ECIES_CONFIG;
 
@@ -32,7 +32,6 @@ const AES_16: Cipher = { symmetricAlgorithm: "aes-256-gcm", nonceLength: 16 };
 const AES_12: Cipher = { symmetricAlgorithm: "aes-256-gcm", nonceLength: 12 };
 const XCHACHA20: Cipher = { symmetricAlgorithm: "xchacha20", nonceLength: 24 };
 
-const CURVE25519_PUBLIC_KEY_LENGTH = 32;
 const COMPRESSED_PUBLIC_KEY_LENGTH = 33;
 const UNCOMPRESSED_PUBLIC_KEY_LENGTH = 65;
 

@@ -1,12 +1,11 @@
 import { equalBytes } from "@noble/ciphers/utils";
 
 import { checkBytes } from "./bytes";
-import { SHAMIR_SHARE_LENGTH } from "./consts";
 import { parseEnvelope } from "./envelope";
 import { ThresholdError } from "./errors";
 import { commitment, envelopeId, fingerprint, wrapAD } from "./hashes";
 import { publicKeyOf } from "./keys";
-import { encodeShare } from "./share";
+import { encodeShare, xCoordinate } from "./share";
 import { unwrapShare } from "./wrap";
 
 /**
@@ -45,7 +44,7 @@ export function decryptShare(secretKey: Uint8Array, envelope: Uint8Array): Uint8
         `recipient ${index}'s share doesn't match its commitment`
       );
     }
-    if (share[SHAMIR_SHARE_LENGTH - 1] === 0) {
+    if (xCoordinate(share) === 0) {
       throw new ThresholdError(
         "MalformedShare",
         `recipient ${index}'s share has x-coordinate 0`

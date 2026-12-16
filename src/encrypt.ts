@@ -1,19 +1,17 @@
-import { concatBytes, randomBytes } from "@noble/hashes/utils";
+import { randomBytes } from "@noble/hashes/utils";
 import { Config } from "eciesjs/config";
 import { split } from "shamir-secret-sharing";
 
 import { itemsOf, optionsOf } from "./arguments";
 import { allDistinct, checkBytes } from "./bytes";
-import { MAX_RECIPIENTS } from "./consts";
+import { DATA_KEY_LENGTH, MAX_RECIPIENTS } from "./consts";
 import { sealContent } from "./content";
-import { encodePrelude } from "./envelope";
+import { encodeEnvelope } from "./envelope";
 import { ThresholdError } from "./errors";
 import { commitment, fingerprint, keyCheck, wrapAD } from "./hashes";
 import { canonicalPublicKey } from "./keys";
 import { type Suite, type SuiteConfig, suiteFor } from "./suites";
 import { drawWrap, type WrapDraw, wrapShare } from "./wrap";
-
-const DATA_KEY_LENGTH = 32;
 
 export interface EncryptOptions {
   /** Associated data, empty by default. It isn't stored: `combine` must be given the same bytes. */
@@ -150,22 +148,21 @@ function seal(
 ): Uint8Array {
   const { dataKey, shares, wraps, contentNonce } = draws;
   try {
-    const prelude = encodePrelude({
-      suite,
-      threshold,
-      keyCheck: keyCheck(dataKey),
-      recipients: keys.map((k, i) => ({
-        fingerprint: fingerprint(k),
-        commitment: commitment(shares[i]),
-      })),
-    });
-    const wrapped = shares.map((share, i) =>
-      wrapShare(suite, keys[i], share, wrapAD(i, prelude), wraps[i])
-    );
-    const header = concatBytes(prelude, ...wrapped);
-    return concatBytes(
-      header,
-      sealContent(suite, dataKey, contentNonce, header, aad, plaintext)
+    return encodeEnvelope(
+      {
+        suite,
+        threshold,
+        keyCheck: keyCheck(dataKey),
+        recipients: keys.map((k, i) => ({
+          fingerprint: fingerprint(k),
+          commitment: commitment(shares[i]),
+        })),
+      },
+      (prelude) =>
+        shares.map((share, i) =>
+          wrapShare(suite, keys[i], share, wrapAD(i, prelude), wraps[i])
+        ),
+      (header) => sealContent(suite, dataKey, contentNonce, header, aad, plaintext)
     );
   } finally {
     zeroSecrets(draws);

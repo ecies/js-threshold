@@ -2,7 +2,10 @@ import { hkdf } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha2";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
-const KEY_LENGTH = 32;
+import { KEY_CHECK_LENGTH } from "./consts";
+
+// the ciphers' key: AES-256-GCM and XChaCha20-Poly1305 both take 32 bytes
+const CONTENT_KEY_LENGTH = 32;
 
 const FINGERPRINT = utf8ToBytes("ecies-threshold/v1/fingerprint");
 const SHARE = utf8ToBytes("ecies-threshold/v1/share");
@@ -34,9 +37,9 @@ export function wrapAD(index: number, prelude: Uint8Array): Uint8Array {
 
 // HKDF's salt is empty: noble's default, a hash-length zero salt, gives the same key
 export function contentKey(dataKey: Uint8Array): Uint8Array {
-  return hkdf(sha256, dataKey, undefined, CONTENT, KEY_LENGTH);
+  return hkdf(sha256, dataKey, undefined, CONTENT, CONTENT_KEY_LENGTH);
 }
 
 export function keyCheck(dataKey: Uint8Array): Uint8Array {
-  return hkdf(sha256, dataKey, undefined, KEY_CHECK, KEY_LENGTH);
+  return hkdf(sha256, dataKey, undefined, KEY_CHECK, KEY_CHECK_LENGTH);
 }
