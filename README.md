@@ -61,7 +61,7 @@ Each key, envelope, share, `plaintext` and `aad` is a byte array: a `Uint8Array`
 Encrypts `plaintext` so that any `threshold` of the `recipients`, together, can open it. Returns the envelope.
 
 - `recipients`: the N public keys, with 2 ≤ N ≤ 255. They must be distinct, even across encodings. Recipient i gets share i.
-- `threshold`: K, with 2 ≤ K ≤ N.
+- `threshold`: K, an integer with 2 ≤ K ≤ N.
 - `options.aad`: associated data, empty by default. It isn't stored, so `combine` must be given the same bytes.
 - `options.config`: the curve and cipher, as fields of eciesjs's `Config`. See [Suites](#suites).
 
@@ -81,7 +81,7 @@ Each failure below throws a `ThresholdError`, and its `code` says why. For a sha
 
 | `code` | Cause |
 |---|---|
-| `InvalidArgument` | An argument is invalid: `options` or a config that isn't an object, or is an array, an `ArrayBuffer`, a `SharedArrayBuffer` or a view of one, a config that matches no suite, `recipients` or `shares` that isn't an array, more than 255 shares, K or N out of range, an invalid or repeated public key, an invalid secret key, or a key, `envelope`, share, `plaintext` or `aad` that isn't a byte array. A hole in `recipients` or `shares` counts as an element that isn't a byte array. A browser page that isn't cross-origin isolated has no `SharedArrayBuffer` global, so there a `SharedArrayBuffer` passes as `options` or a config. |
+| `InvalidArgument` | An argument is invalid: `options` or a config that isn't an object, or is an array, an `ArrayBuffer`, a `SharedArrayBuffer` or a view of one, a config that matches no suite, `recipients` or `shares` that isn't an array, more than 255 shares, a K that isn't an integer, K or N out of range, an invalid or repeated public key, an invalid secret key, or a key, `envelope`, share, `plaintext` or `aad` that isn't a byte array. A hole in `recipients` or `shares` counts as an element that isn't a byte array. A browser page that isn't cross-origin isolated has no `SharedArrayBuffer` global, so there a `SharedArrayBuffer` passes as `options` or a config. |
 | `MalformedEnvelope` | The envelope is too short, its K is out of range, or two of its recipient entries repeat a fingerprint or commitment. |
 | `UnsupportedVersion` | The envelope's version isn't 1. |
 | `UnsupportedSuite` | The envelope's suite isn't one this version knows. |

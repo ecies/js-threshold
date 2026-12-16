@@ -238,7 +238,7 @@ In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: o
 
 `aad` defaults to empty, and `config` to eciesjs's default `Config`, which is suite `0x01`.
 
-1. **Validate the inputs.** Map `config` to a suite, check that `recipients` is a list of byte strings, and check 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
+1. **Validate the inputs.** Map `config` to a suite, check that `recipients` is a list of byte strings, and check that K is an integer with 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
 2. **Draw the random values.** Draw `dk` and split it into N shares with threshold K. Then draw each wrap's `e` and nonce, and the content's nonce. An implementation can instead draw each value where it's used.
 3. **Build the prelude.** Compute `keyCheck`, each fingerprint and commitment, then the prelude.
 4. **Wrap the shares.** Wrap each share with its `wrapAD_i`, then append the wrapped shares to make the header.
