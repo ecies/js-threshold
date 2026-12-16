@@ -107,9 +107,13 @@ export async function encryptWith(
   }
   const items = itemsOf(recipients, "recipients", MAX_RECIPIENTS);
   const n = items.length;
+  // Checked first, so nothing below converts it: the message would throw a TypeError for a
+  // Symbol and run an object's toString.
+  if (typeof threshold !== "number") {
+    throw new ThresholdError("InvalidArgument", "threshold must be a number");
+  }
   // itemsOf has refused more than MAX_RECIPIENTS, so 2 ≤ K ≤ N ≤ 255 holds with this
-  const isInRange = threshold >= 2 && threshold <= n;
-  if (!Number.isInteger(threshold) || !isInRange) {
+  if (!Number.isInteger(threshold) || threshold < 2 || threshold > n) {
     throw new ThresholdError("InvalidArgument", `threshold ${threshold} of ${n}`);
   }
   const curve = suite.ellipticCurve;

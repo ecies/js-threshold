@@ -5,7 +5,13 @@ import { PrivateKey } from "eciesjs";
 import { split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
-import { decryptShare, type EncryptOptions, encrypt, type SuiteConfig } from "../src";
+import {
+  decryptShare,
+  type EncryptOptions,
+  encrypt,
+  type SuiteConfig,
+  ThresholdError,
+} from "../src";
 import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
@@ -20,13 +26,90 @@ const encryptTo = (curve: Curve, bad: Uint8Array) =>
   encrypt([bad, ...keysOf(curve, 2)], 2, PLAINTEXT, { config: { ellipticCurve: curve } });
 
 describe("encrypt rejects with InvalidArgument", () => {
+  // A number keeps a message that shows it, even one that isn't an integer.
   it("a threshold below 2, above N, or not an integer", async () => {
     const recipients = keysOf("secp256k1", 3);
-    for (const threshold of [-1, 0, 1, 4, 2.5, Number.NaN]) {
-      expect(await codeOf(() => encrypt(recipients, threshold, PLAINTEXT))).toBe(
-        "InvalidArgument"
+    const messages: string[] = [];
+    for (const threshold of [-1, 0, 1, 4, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const e = await thresholdErrorOf(() => encrypt(recipients, threshold, PLAINTEXT));
+      messages.push(`${e.code}: ${e.message}`);
+    }
+    expect(messages).toEqual([
+      "InvalidArgument: threshold -1 of 3",
+      "InvalidArgument: threshold 0 of 3",
+      "InvalidArgument: threshold 1 of 3",
+      "InvalidArgument: threshold 4 of 3",
+      "InvalidArgument: threshold 2.5 of 3",
+      "InvalidArgument: threshold NaN of 3",
+      "InvalidArgument: threshold Infinity of 3",
+    ]);
+  });
+
+  // #22: a threshold that isn't a number was converted at the range check, so a Symbol threw a
+  // TypeError there, and an object's valueOf ran there and its toString in the message.
+  it("a threshold that isn't a number, without converting it", async () => {
+    const recipients = keysOf("secp256k1", 3);
+    const ran: string[] = [];
+    const thresholds: Record<string, () => unknown> = {
+      "Symbol()": () => Symbol(),
+      'Symbol("2")': () => Symbol("2"),
+      "an object whose valueOf gives 2": () => ({
+        valueOf: () => {
+          ran.push("valueOf");
+          return 2;
+        },
+        toString: () => {
+          ran.push("toString");
+          return "two";
+        },
+      }),
+      "an object whose valueOf throws": () => ({
+        valueOf: () => {
+          ran.push("valueOf");
+          throw new Error("from valueOf");
+        },
+      }),
+      'the string "2"': () => "2",
+      "2n": () => 2n,
+      null: () => null,
+      undefined: () => undefined,
+      true: () => true,
+      "a function with its own valueOf and toString": () =>
+        Object.assign(() => 2, {
+          valueOf: () => {
+            ran.push("valueOf");
+            return 2;
+          },
+          toString: () => {
+            ran.push("toString");
+            return "two";
+          },
+        }),
+    };
+    const outcomes: Record<string, string> = {};
+    for (const [name, make] of Object.entries(thresholds)) {
+      outcomes[name] = await encrypt(recipients, make() as number, PLAINTEXT).then(
+        () => "resolved",
+        (e: unknown) =>
+          e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`
       );
     }
+    const refused = "InvalidArgument: threshold must be a number";
+    expect({ outcomes, ran }).toEqual({
+      outcomes: {
+        "Symbol()": refused,
+        'Symbol("2")': refused,
+        "an object whose valueOf gives 2": refused,
+        "an object whose valueOf throws": refused,
+        'the string "2"': refused,
+        "2n": refused,
+        null: refused,
+        undefined: refused,
+        true: refused,
+        "a function with its own valueOf and toString": refused,
+      },
+      ran: [],
+    });
   });
 
   it("fewer than 2 recipients, or more than 255", async () => {
