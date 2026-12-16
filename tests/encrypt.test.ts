@@ -5,9 +5,9 @@ import { PrivateKey } from "eciesjs";
 import { split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
-import { decryptShare, encrypt, type SuiteConfig } from "../src";
+import { decryptShare, type EncryptOptions, encrypt, type SuiteConfig } from "../src";
 import { type Draws, encryptWith } from "../src/encrypt";
-import { codeOf } from "./helpers/errors";
+import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
@@ -149,6 +149,35 @@ describe("encrypt rejects with InvalidArgument", () => {
       );
     }
   });
+
+  it("more than 255 recipients, before it reads any", async () => {
+    const [key] = keysOf("secp256k1", 1);
+    let reads = 0;
+    const recipients: Uint8Array[] = [];
+    for (let i = 0; i < 256; i++) {
+      Object.defineProperty(recipients, i, {
+        get: () => {
+          reads++;
+          return key;
+        },
+        enumerable: true,
+      });
+    }
+    expect([await codeOf(() => encrypt(recipients, 2, PLAINTEXT)), reads]).toEqual([
+      "InvalidArgument",
+      0,
+    ]);
+  });
+
+  it("a hole in recipients, as for undefined", async () => {
+    const recipients: Uint8Array[] = [];
+    [recipients[1], recipients[2]] = keysOf("secp256k1", 2);
+    const e = await thresholdErrorOf(() => encrypt(recipients, 2, PLAINTEXT));
+    expect([e.code, e.message]).toEqual([
+      "InvalidArgument",
+      "recipient 0 must be a Uint8Array",
+    ]);
+  });
 });
 
 describe("encrypt accepts", () => {
@@ -183,6 +212,21 @@ describe("encrypt accepts", () => {
       expect(b.subarray(offset, offset + 32)).toEqual(a.subarray(offset, offset + 32));
     }
     expect(decryptShare(holders[1].secretKey, b)[33]).toBe(1);
+  });
+
+  // An element can be a getter that returns another value at each read. The second value
+  // here is a Uint16Array, which no key check takes.
+  it("a recipient from a getter, which it reads once", async () => {
+    const holders = keyPairs("secp256k1", 2);
+    const reads = [
+      holders[1].publicKey,
+      Uint16Array.from(holders[1].publicKey) as unknown as Uint8Array,
+    ];
+    const recipients = [holders[0].publicKey];
+    Object.defineProperty(recipients, 1, { get: () => reads.shift(), enumerable: true });
+
+    const envelope = await encrypt(recipients, 2, PLAINTEXT);
+    expect(decryptShare(holders[1].secretKey, envelope)[33]).toBe(1);
   });
 });
 
@@ -359,6 +403,20 @@ describe("encryptWith", () => {
     };
     await expect(encryptWith(draw, recipients, 2, PLAINTEXT, options)).rejects.toThrow(
       "no aad"
+    );
+
+    expect(draws).toBe(0);
+  });
+
+  it("draws nothing when it refuses its options", async () => {
+    let draws = 0;
+    const draw = async () => {
+      draws++;
+      return drawn();
+    };
+    const options = new TextEncoder().encode("prod/app.env") as unknown as EncryptOptions;
+    expect(await codeOf(() => encryptWith(draw, recipients, 2, PLAINTEXT, options))).toBe(
+      "InvalidArgument"
     );
 
     expect(draws).toBe(0);

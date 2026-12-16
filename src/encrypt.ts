@@ -2,7 +2,9 @@ import { concatBytes, randomBytes } from "@noble/hashes/utils";
 import { Config } from "eciesjs/config";
 import { split } from "shamir-secret-sharing";
 
-import { allDistinct } from "./bytes";
+import { itemsOf, optionsOf } from "./arguments";
+import { allDistinct, checkBytes } from "./bytes";
+import { MAX_RECIPIENTS } from "./consts";
 import { sealContent } from "./content";
 import { encodePrelude } from "./envelope";
 import { ThresholdError } from "./errors";
@@ -11,7 +13,6 @@ import { canonicalPublicKey } from "./keys";
 import { type Suite, type SuiteConfig, suiteFor } from "./suites";
 import { drawWrap, type WrapDraw, wrapShare } from "./wrap";
 
-const MAX_RECIPIENTS = 255;
 const DATA_KEY_LENGTH = 32;
 
 export interface EncryptOptions {
@@ -32,7 +33,7 @@ export async function encrypt(
   recipients: readonly Uint8Array[],
   threshold: number,
   plaintext: Uint8Array,
-  options: EncryptOptions = {}
+  options?: EncryptOptions
 ): Promise<Uint8Array> {
   return encryptWith(randomDraws, recipients, threshold, plaintext, options);
 }
@@ -91,21 +92,29 @@ export async function encryptWith(
   recipients: readonly Uint8Array[],
   threshold: number,
   plaintext: Uint8Array,
-  options: EncryptOptions = {}
+  options?: EncryptOptions
 ): Promise<Uint8Array> {
+  // Read before anything is drawn, so a getter that throws leaves nothing to zero. The aad's
+  // bytes are checked where they're read.
+  const { aad, config } = optionsOf(options, "options");
   // a field set to undefined is missing, so it takes the default too
-  const given = Object.entries(options.config ?? {}).filter(([, v]) => v !== undefined);
+  const given = Object.entries(optionsOf(config, "config")).filter(
+    ([, v]) => v !== undefined
+  );
   const suite = suiteFor({ ...new Config(), ...Object.fromEntries(given) });
   if (suite === undefined) {
     throw new ThresholdError("InvalidArgument", "config matches no suite");
   }
-  const n = recipients.length;
-  const isInRange = threshold >= 2 && threshold <= n && n <= MAX_RECIPIENTS;
+  const items = itemsOf(recipients, "recipients", MAX_RECIPIENTS);
+  const n = items.length;
+  // itemsOf has refused more than MAX_RECIPIENTS, so 2 ≤ K ≤ N ≤ 255 holds with this
+  const isInRange = threshold >= 2 && threshold <= n;
   if (!Number.isInteger(threshold) || !isInRange) {
     throw new ThresholdError("InvalidArgument", `threshold ${threshold} of ${n}`);
   }
   const curve = suite.ellipticCurve;
-  const keys = recipients.map((recipient, i) => {
+  const keys = items.map((recipient, i) => {
+    checkBytes(recipient, `recipient ${i}`);
     const key = canonicalPublicKey(curve, recipient);
     if (key === undefined) {
       throw new ThresholdError(
@@ -122,11 +131,8 @@ export async function encryptWith(
     );
   }
 
-  // read before anything is drawn, so a getter that throws leaves nothing to zero. Its bytes
-  // are checked where they're read.
-  const aad = options.aad ?? new Uint8Array();
   const draws = await draw(suite, n, threshold);
-  return seal(suite, threshold, keys, draws, plaintext, aad);
+  return seal(suite, threshold, keys, draws, plaintext, aad ?? new Uint8Array());
 }
 
 // SPEC.md's steps 3 to 6, from valid inputs and the draws. It zeroes the secret draws on every

@@ -1,8 +1,9 @@
 import { equalBytes } from "@noble/ciphers/utils";
 import { combine as interpolate } from "shamir-secret-sharing";
 
+import { itemsOf, optionsOf } from "./arguments";
 import { checkBytes, isReadableBytes } from "./bytes";
-import { SHAMIR_SHARE_LENGTH } from "./consts";
+import { MAX_RECIPIENTS, SHAMIR_SHARE_LENGTH } from "./consts";
 import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
 import { type ErrorCode, ThresholdError } from "./errors";
@@ -23,8 +24,11 @@ export interface CombineOptions {
 export async function combine(
   envelope: Uint8Array,
   shares: readonly Uint8Array[],
-  options: CombineOptions = {}
+  options?: CombineOptions
 ): Promise<Uint8Array> {
+  // SPEC.md's combine takes the aad as an argument, so it's read before step 1. Its bytes are
+  // checked at step 12, where they're used.
+  const aad = optionsOf(options, "options").aad ?? new Uint8Array();
   checkBytes(envelope, "envelope");
   // It reads the key check, the header and the content after an await, when the caller may
   // have changed their buffer, so it parses a copy. A Buffer's slice() would be a view.
@@ -32,12 +36,14 @@ export async function combine(
   const n = parsed.recipients.length;
   const k = parsed.threshold;
 
+  const given = itemsOf(shares, "shares", MAX_RECIPIENTS);
   rejectAt(
     "InvalidArgument",
-    shares.map((share) => !isReadableBytes(share)),
-    "aren't Uint8Arrays that can be read in full"
+    given.map((share) => !isReadableBytes(share)),
+    "aren't Uint8Arrays that combine accepts"
   );
-  const decoded = shares.map((share) => decodeShare(share));
+  // every one passed the check above
+  const decoded = (given as Uint8Array[]).map((share) => decodeShare(share));
   rejectAt(
     "MalformedShare",
     decoded.map((d) => d === undefined),
@@ -112,7 +118,7 @@ export async function combine(
       parsed.suite,
       dataKey,
       parsed.header,
-      options.aad ?? new Uint8Array(),
+      aad,
       parsed.content
     );
     if (plaintext === undefined) {

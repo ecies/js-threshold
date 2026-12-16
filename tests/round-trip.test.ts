@@ -3,7 +3,7 @@ import { runInNewContext } from "node:vm";
 import { Config, ECIES_CONFIG } from "eciesjs/config";
 import { describe, expect, it } from "vitest";
 
-import { combine, decryptShare, encrypt } from "../src";
+import { combine, decryptShare, encrypt, ThresholdError } from "../src";
 import { codeOf } from "./helpers/errors";
 import { keyPairs } from "./helpers/keys";
 import { configOf, hex, SPEC_SUITES } from "./helpers/spec-suites";
@@ -181,6 +181,152 @@ describe("encrypt, decryptShare and combine", () => {
       "another realm": PLAINTEXT,
       "a SharedArrayBuffer": PLAINTEXT,
     });
+  });
+
+  // noble and @ecies/ciphers take a Uint8Array from this realm, a subclass included, or a plain
+  // Uint8Array from any realm. A subclass from another realm, such as a Node Buffer under Jest's
+  // jsdom environment, fails there with their own Error, so the package refuses it first.
+  it("refuse a Uint8Array subclass from another realm in every byte argument, and take a plain Uint8Array from there", async () => {
+    const kinds: Record<string, (bytes: Uint8Array) => Uint8Array> = {
+      "a subclass": runInNewContext(
+        "class Bytes extends Uint8Array {}; (source) => Bytes.from(source)"
+      ),
+      "a plain Uint8Array": runInNewContext("(source) => Uint8Array.from(source)"),
+    };
+    const outcomeOf = (call: () => Promise<unknown>) =>
+      call().then(
+        () => "resolved",
+        (e: unknown) =>
+          e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`
+      );
+    const aad = new TextEncoder().encode("prod/app.env");
+
+    const outcomes: Record<string, Record<string, string>> = {};
+    for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
+      const config = { ellipticCurve };
+      const holders = keyPairs(ellipticCurve, 2);
+      const recipients = holders.map((h) => h.publicKey);
+      const envelope = await encrypt(recipients, 2, PLAINTEXT, { aad, config });
+      const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
+      for (const [kind, from] of Object.entries(kinds)) {
+        const calls: Record<string, () => Promise<unknown>> = {
+          "encrypt, a recipient": () =>
+            encrypt([from(recipients[0]), recipients[1]], 2, PLAINTEXT, { aad, config }),
+          "encrypt, plaintext": () =>
+            encrypt(recipients, 2, from(PLAINTEXT), { aad, config }),
+          "encrypt, aad": () =>
+            encrypt(recipients, 2, PLAINTEXT, { aad: from(aad), config }),
+          "decryptShare, secretKey": async () =>
+            decryptShare(from(holders[0].secretKey), envelope),
+          "decryptShare, envelope": async () =>
+            decryptShare(holders[0].secretKey, from(envelope)),
+          "combine, envelope": () => combine(from(envelope), shares, { aad }),
+          "combine, a share": () =>
+            combine(envelope, [shares[0], from(shares[1])], { aad }),
+          "combine, aad": () => combine(envelope, shares, { aad: from(aad) }),
+        };
+        const results: Record<string, string> = {};
+        for (const [call, run] of Object.entries(calls)) {
+          results[call] = await outcomeOf(run);
+        }
+        outcomes[`${ellipticCurve}, ${kind}`] = results;
+      }
+    }
+
+    const rule = "must be a plain Uint8Array, or a subclass from this realm";
+    const refused = {
+      "encrypt, a recipient": `InvalidArgument: recipient 0 ${rule}`,
+      "encrypt, plaintext": `InvalidArgument: plaintext ${rule}`,
+      "encrypt, aad": `InvalidArgument: aad ${rule}`,
+      "decryptShare, secretKey": `InvalidArgument: secretKey ${rule}`,
+      "decryptShare, envelope": `InvalidArgument: envelope ${rule}`,
+      "combine, envelope": `InvalidArgument: envelope ${rule}`,
+      "combine, a share":
+        "InvalidArgument: the shares at positions 1 aren't Uint8Arrays that combine accepts",
+      "combine, aad": `InvalidArgument: aad ${rule}`,
+    };
+    const taken = Object.fromEntries(
+      Object.keys(refused).map((call) => [call, "resolved"])
+    );
+    expect(outcomes).toEqual({
+      "secp256k1, a subclass": refused,
+      "secp256k1, a plain Uint8Array": taken,
+      "x25519, a subclass": refused,
+      "x25519, a plain Uint8Array": taken,
+      "ed25519, a subclass": refused,
+      "ed25519, a plain Uint8Array": taken,
+    });
+  });
+
+  // Array.isArray, ArrayBuffer.isView and the ArrayBuffer check read internal slots, which a
+  // value from another realm has too. This test needs node:vm, so it runs here and not in
+  // entry.test.ts.
+  it("refuse another realm's array, Uint8Array or ArrayBuffer, and a SharedArrayBuffer, as options or config", async () => {
+    const holders = keyPairs("secp256k1", 2);
+    const recipients = holders.map((h) => h.publicKey);
+    const envelope = await encrypt(recipients, 2, PLAINTEXT);
+    const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
+    const aad = new TextEncoder().encode("prod/app.env");
+    const values: Record<string, unknown> = {
+      "another realm's array": runInNewContext("(source) => [source]")(aad),
+      "another realm's Uint8Array": runInNewContext(
+        "(source) => Uint8Array.from(source)"
+      )(aad),
+      "another realm's ArrayBuffer": runInNewContext(
+        "(source) => Uint8Array.from(source).buffer"
+      )(aad),
+      "a SharedArrayBuffer": new SharedArrayBuffer(aad.length),
+    };
+    const outcomeOf = (promise: Promise<unknown>) =>
+      promise.then(
+        () => "resolved",
+        (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
+      );
+
+    const outcomes: Record<string, Record<string, string>> = {};
+    for (const [name, value] of Object.entries(values)) {
+      outcomes[name] = {
+        "encrypt's options": await outcomeOf(
+          encrypt(recipients, 2, PLAINTEXT, value as never)
+        ),
+        "encrypt's config": await outcomeOf(
+          encrypt(recipients, 2, PLAINTEXT, { config: value as never })
+        ),
+        "combine's options": await outcomeOf(combine(envelope, shares, value as never)),
+      };
+    }
+
+    const allInvalid = {
+      "encrypt's options": "InvalidArgument",
+      "encrypt's config": "InvalidArgument",
+      "combine's options": "InvalidArgument",
+    };
+    expect(outcomes).toEqual({
+      "another realm's array": allInvalid,
+      "another realm's Uint8Array": allInvalid,
+      "another realm's ArrayBuffer": allInvalid,
+      "a SharedArrayBuffer": allInvalid,
+    });
+  });
+
+  it("take recipients and shares as another realm's arrays", async () => {
+    // filled inside the realm: a map() from here would build this realm's Array
+    const fromRealm = runInNewContext(
+      "(items) => { const copy = []; for (const item of items) copy.push(item); return copy; }"
+    ) as <T>(items: T[]) => T[];
+    const holders = keyPairs("ed25519", 2);
+    const recipients = fromRealm(holders.map((h) => h.publicKey));
+    const config = { ellipticCurve: "ed25519" } as const;
+    const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+    const shares = fromRealm(holders.map((h) => decryptShare(h.secretKey, envelope)));
+
+    expect({
+      "arrays from another realm": [recipients, shares].map(
+        (items) =>
+          Array.isArray(items) && Object.getPrototypeOf(items) !== Array.prototype
+      ),
+      opened: await combine(envelope, shares),
+    }).toEqual({ "arrays from another realm": [true, true], opened: PLAINTEXT });
   });
 
   it("leave their inputs as they were", async () => {
