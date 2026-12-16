@@ -114,8 +114,7 @@ export async function encryptWith(
   }
   const curve = suite.ellipticCurve;
   const keys = items.map((recipient, i) => {
-    checkBytes(recipient, `recipient ${i}`);
-    const key = canonicalPublicKey(curve, recipient);
+    const key = canonicalPublicKey(curve, checkBytes(recipient, `recipient ${i}`));
     if (key === undefined) {
       throw new ThresholdError(
         "InvalidArgument",

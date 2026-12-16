@@ -232,7 +232,7 @@ Errors are named after the conditions below. An implementation can report them i
 
 The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty. `combine` also reads the envelope late, at steps 10 and 12, so at step 1 it parses a copy of the envelope. A change to the caller's envelope after step 1 then has no effect.
 
-In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
+In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Once checked, a byte string is read through a plain `Uint8Array` over its bytes, so its own `constructor`, `Symbol.species` and `Symbol.iterator` don't change what's read. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
 
 ### encrypt(recipients, K, plaintext, aad, config)
 

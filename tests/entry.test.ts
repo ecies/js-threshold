@@ -77,6 +77,46 @@ const ALL_INVALID_ARGUMENT = Object.fromEntries(
   Object.keys(NOT_READABLE_BYTES).map((name) => [name, "InvalidArgument"])
 );
 
+// helpers/timeouts.ts's SLOW_TEST_TIMEOUT, which this file can't import, for a test that runs
+// hundreds of curve operations
+const SLOW_TEST_TIMEOUT = 60_000;
+
+// subarray() calls this with (buffer, byteOffset, length), so super() views the whole buffer
+class LengthOnly extends Uint8Array {
+  constructor(length: number) {
+    super(length);
+  }
+}
+
+// Bytes that pass the byte checks, since each is instanceof Uint8Array, but give other bytes
+// to code that reads them through the value's own methods: subarray() builds its view
+// through the value's constructor and Symbol.species, and Uint8Array.from() runs its
+// Symbol.iterator.
+const ODD_BYTES: Record<string, (bytes: Uint8Array) => Uint8Array> = {
+  "a Uint8Array whose constructor is Uint16Array": (bytes) =>
+    Object.defineProperty(Uint8Array.from(bytes), "constructor", { value: Uint16Array }),
+  "a subclass whose constructor takes a length only": (bytes) => {
+    const out = new LengthOnly(bytes.length);
+    out.set(bytes);
+    return out;
+  },
+  "a Uint8Array whose iterator yields zeros": (bytes) =>
+    Object.defineProperty(Uint8Array.from(bytes), Symbol.iterator, {
+      value: () => new Uint8Array(bytes.length)[Symbol.iterator](),
+    }),
+  // own properties that hide the typed arrays' getters, for code that builds a view from them
+  "a Uint8Array whose own buffer and offsets point at zeros": (bytes) =>
+    Object.defineProperties(Uint8Array.from(bytes), {
+      buffer: { value: new ArrayBuffer(bytes.length + 8) },
+      byteOffset: { value: 8 },
+      byteLength: { value: bytes.length },
+      length: { value: bytes.length },
+    }),
+  // an own length that differs from its real one, for code that sizes a copy by length
+  "a Uint8Array whose own length is one more": (bytes) =>
+    Object.defineProperty(Uint8Array.from(bytes), "length", { value: bytes.length + 1 }),
+};
+
 const HOLDERS = {
   secp256k1: [
     [
@@ -169,6 +209,85 @@ describe("the package entry", () => {
       ed25519: allInvalid,
     });
   });
+
+  it(
+    "encrypt, decryptShare and combine read the bytes themselves of a Uint8Array whose own methods give other bytes, on each curve",
+    async () => {
+      const aad = utf8("prod/app.env");
+      // the text a call's envelope opens to, or the plaintext it opens; else what it threw
+      const textOf = (call: () => Promise<Uint8Array>): Promise<string> =>
+        call().then(
+          (plaintext) => new TextDecoder().decode(plaintext),
+          (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
+        );
+
+      const outcomes: Record<string, Record<string, string>> = {};
+      for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
+        const config = { ellipticCurve };
+        const secretKeys = HOLDERS[ellipticCurve].map(([sk]) => fromHex(sk));
+        const recipients = HOLDERS[ellipticCurve].map(([, pk]) => fromHex(pk));
+        const envelope = await encrypt(recipients, 2, utf8("hello"), { aad, config });
+        const shares = secretKeys.map((sk) => decryptShare(sk, envelope));
+        const opened = (sealed: Uint8Array) =>
+          combine(
+            sealed,
+            secretKeys.map((sk) => decryptShare(sk, sealed)),
+            { aad }
+          );
+
+        for (const [kind, odd] of Object.entries(ODD_BYTES)) {
+          const calls: Record<string, () => Promise<Uint8Array>> = {
+            "encrypt, a recipient": async () =>
+              opened(
+                await encrypt([odd(recipients[0]), recipients[1]], 2, utf8("hello"), {
+                  aad,
+                  config,
+                })
+              ),
+            "encrypt, plaintext": async () =>
+              opened(await encrypt(recipients, 2, odd(utf8("hello")), { aad, config })),
+            "encrypt, aad": async () =>
+              opened(
+                await encrypt(recipients, 2, utf8("hello"), { aad: odd(aad), config })
+              ),
+            "decryptShare, secretKey": async () =>
+              combine(envelope, [decryptShare(odd(secretKeys[0]), envelope), shares[1]], {
+                aad,
+              }),
+            "decryptShare, envelope": async () =>
+              combine(envelope, [decryptShare(secretKeys[0], odd(envelope)), shares[1]], {
+                aad,
+              }),
+            "combine, envelope": async () => combine(odd(envelope), shares, { aad }),
+            "combine, a share": async () =>
+              combine(envelope, [shares[0], odd(shares[1])], { aad }),
+            "combine, aad": async () => combine(envelope, shares, { aad: odd(aad) }),
+          };
+          const texts: Record<string, string> = {};
+          for (const [call, run] of Object.entries(calls)) {
+            texts[call] = await textOf(run);
+          }
+          outcomes[`${ellipticCurve}, ${kind}`] = texts;
+        }
+      }
+
+      const allHello = {
+        "encrypt, a recipient": "hello",
+        "encrypt, plaintext": "hello",
+        "encrypt, aad": "hello",
+        "decryptShare, secretKey": "hello",
+        "decryptShare, envelope": "hello",
+        "combine, envelope": "hello",
+        "combine, a share": "hello",
+        "combine, aad": "hello",
+      };
+      expect(outcomes).toEqual(
+        Object.fromEntries(Object.keys(outcomes).map((name) => [name, allHello]))
+      );
+      expect(Object.keys(outcomes)).toHaveLength(15);
+    },
+    SLOW_TEST_TIMEOUT
+  );
 
   // An untyped caller is most likely to pass the aad itself where the options go, as a
   // Uint8Array or as the ArrayBuffer that WebCrypto and Response.arrayBuffer() give.

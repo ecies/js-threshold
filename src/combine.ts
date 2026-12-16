@@ -2,7 +2,7 @@ import { equalBytes } from "@noble/ciphers/utils";
 import { combine as interpolate } from "shamir-secret-sharing";
 
 import { itemsOf, optionsOf } from "./arguments";
-import { checkBytes, isReadableBytes } from "./bytes";
+import { checkBytes, readableView } from "./bytes";
 import { MAX_RECIPIENTS, SHAMIR_SHARE_LENGTH } from "./consts";
 import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
@@ -29,21 +29,20 @@ export async function combine(
   // SPEC.md's combine takes the aad as an argument, so it's read before step 1. Its bytes are
   // checked at step 12, where they're used.
   const aad = optionsOf(options, "options").aad ?? new Uint8Array();
-  checkBytes(envelope, "envelope");
   // It reads the key check, the header and the content after an await, when the caller may
   // have changed their buffer, so it parses a copy. A Buffer's slice() would be a view.
-  const parsed = parseEnvelope(new Uint8Array(envelope));
+  const parsed = parseEnvelope(new Uint8Array(checkBytes(envelope, "envelope")));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
 
-  const given = itemsOf(shares, "shares", MAX_RECIPIENTS);
+  const views = itemsOf(shares, "shares", MAX_RECIPIENTS).map(readableView);
   rejectAt(
     "InvalidArgument",
-    given.map((share) => !isReadableBytes(share)),
+    views.map((view) => view === undefined),
     "aren't Uint8Arrays that combine accepts"
   );
   // every one passed the check above
-  const decoded = (given as Uint8Array[]).map((share) => decodeShare(share));
+  const decoded = (views as Uint8Array[]).map((view) => decodeShare(view));
   rejectAt(
     "MalformedShare",
     decoded.map((d) => d === undefined),

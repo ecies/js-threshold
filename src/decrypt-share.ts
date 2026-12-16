@@ -14,11 +14,10 @@ import { unwrapShare } from "./wrap";
  * Returns it in SPEC.md's 67-byte share format, for the holder to send to `combine`.
  */
 export function decryptShare(secretKey: Uint8Array, envelope: Uint8Array): Uint8Array {
-  checkBytes(envelope, "envelope");
-  const parsed = parseEnvelope(envelope);
+  const parsed = parseEnvelope(checkBytes(envelope, "envelope"));
   const curve = parsed.suite.ellipticCurve;
-  checkBytes(secretKey, "secretKey");
-  const ownKey = publicKeyOf(curve, secretKey);
+  const key = checkBytes(secretKey, "secretKey");
+  const ownKey = publicKeyOf(curve, key);
   if (ownKey === undefined) {
     throw new ThresholdError("InvalidArgument", `not a valid ${curve} secret key`);
   }
@@ -32,7 +31,7 @@ export function decryptShare(secretKey: Uint8Array, envelope: Uint8Array): Uint8
 
   const recipient = parsed.recipients[index];
   const ad = wrapAD(index, parsed.prelude);
-  const share = unwrapShare(parsed.suite, secretKey, recipient.wrapped, ad);
+  const share = unwrapShare(parsed.suite, key, recipient.wrapped, ad);
   if (share === undefined) {
     throw new ThresholdError(
       "ShareDecryptionFailed",

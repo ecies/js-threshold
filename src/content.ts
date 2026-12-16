@@ -19,12 +19,12 @@ export function sealContent(
   aad: Uint8Array,
   plaintext: Uint8Array
 ): Uint8Array {
-  checkBytes(plaintext, "plaintext");
-  checkBytes(aad, "aad");
+  const plaintextBytes = checkBytes(plaintext, "plaintext");
+  const aadBytes = checkBytes(aad, "aad");
   const key = contentKey(dataKey);
   try {
-    const ad = concatBytes(header, aad);
-    return concatBytes(nonce, aeadEncrypt(suite, key, nonce, ad, plaintext));
+    const ad = concatBytes(header, aadBytes);
+    return concatBytes(nonce, aeadEncrypt(suite, key, nonce, ad, plaintextBytes));
   } finally {
     key.fill(0);
   }
@@ -38,10 +38,10 @@ export function openContent(
   aad: Uint8Array,
   content: Uint8Array
 ): Uint8Array | undefined {
-  checkBytes(aad, "aad");
+  const aadBytes = checkBytes(aad, "aad");
   const key = contentKey(dataKey);
   try {
-    const ad = concatBytes(header, aad);
+    const ad = concatBytes(header, aadBytes);
     const nonce = content.subarray(0, suite.nonceLength);
     try {
       return aeadDecrypt(suite, key, nonce, ad, content.subarray(suite.nonceLength));
