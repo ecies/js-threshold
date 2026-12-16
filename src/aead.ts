@@ -7,8 +7,7 @@ import type { Suite } from "./suites";
 
 function cipher(suite: Suite, key: Uint8Array, nonce: Uint8Array, ad: Uint8Array) {
   const algorithm = suite.symmetricAlgorithm === "aes-256-gcm" ? aes256gcm : xchacha20;
-  // a copy, since a nonce read from an envelope is a view into it
-  return algorithm(key, Uint8Array.from(nonce), ad);
+  return algorithm(key, nonce, ad);
 }
 
 /** Encrypts with the suite's cipher. Returns the tag, then the ciphertext, as SPEC.md lays them out. */

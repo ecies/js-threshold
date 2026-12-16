@@ -30,7 +30,7 @@ export async function combine(
   // checked at step 12, where they're used.
   const aad = optionsOf(options, "options").aad ?? new Uint8Array();
   // It reads the key check, the header and the content after an await, when the caller may
-  // have changed their buffer, so it parses a copy. A Buffer's slice() would be a view.
+  // have changed their buffer, so it parses a copy.
   const parsed = parseEnvelope(new Uint8Array(checkBytes(envelope, "envelope")));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
@@ -87,7 +87,8 @@ export async function combine(
     );
   }
 
-  // plain copies, since shamir-secret-sharing rejects a Buffer, and these get zeroed
+  // copies, since each share is a view of the caller's bytes, which they can change during
+  // the awaits below, and these get zeroed
   const copies = fields.map((f) => Uint8Array.from(f.share));
   let dataKey: Uint8Array | undefined;
   try {

@@ -149,7 +149,7 @@ describe("encrypt, decryptShare and combine", () => {
     expect(await combine(view(envelope), input, { aad })).toEqual(PLAINTEXT);
   });
 
-  it("take a plaintext and aad from a Uint8Array subclass, another realm, or a SharedArrayBuffer", async () => {
+  it("take a plaintext, aad, envelope and shares from a Uint8Array subclass, another realm, or a SharedArrayBuffer", async () => {
     class Bytes extends Uint8Array {}
     const kinds: Record<string, (bytes: Uint8Array) => Uint8Array> = {
       "a subclass": (bytes) => Bytes.from(bytes),
@@ -173,8 +173,8 @@ describe("encrypt, decryptShare and combine", () => {
         make(PLAINTEXT),
         { aad: make(aad), config }
       );
-      const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
-      opened[kind] = await combine(envelope, shares, { aad: make(aad) });
+      const shares = holders.map((h) => decryptShare(h.secretKey, make(envelope)));
+      opened[kind] = await combine(make(envelope), shares.map(make), { aad: make(aad) });
     }
     expect(opened).toEqual({
       "a subclass": PLAINTEXT,

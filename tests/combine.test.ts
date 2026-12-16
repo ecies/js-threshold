@@ -262,6 +262,17 @@ describe("combine", () => {
     expect(await opening).toEqual(PLAINTEXT);
   });
 
+  // It reads the share past the K-th after an await, when it checks that share against the
+  // polynomial of the first K.
+  it("opens with the shares it was called with when they're overwritten during the call", async () => {
+    const { envelope, shares } = await opened(3, 2);
+    const opening = combine(envelope, shares);
+    for (const share of shares) {
+      share.fill(0);
+    }
+    expect(await opening).toEqual(PLAINTEXT);
+  });
+
   // No envelope has more than 255 recipients, and no two shares may name the same one, so more
   // shares can't open it. A sparse array can be far longer than the shares in it.
   it("rejects more than 255 shares as InvalidArgument, before it reads any", async () => {
