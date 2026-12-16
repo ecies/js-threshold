@@ -19,8 +19,8 @@ export interface EncryptOptions {
   /** Associated data, empty by default. It isn't stored: `combine` must be given the same bytes. */
   readonly aad?: Uint8Array;
   /**
-   * The curve and cipher, as eciesjs's `Config` fields. A missing field takes the default
-   * of eciesjs's `Config`, so the default is suite 0x01.
+   * The curve, the ECIES options and the cipher, as eciesjs's `Config` fields. A missing field
+   * takes the default of eciesjs's `Config`, so the default is suite 0x01.
    */
   readonly config?: Partial<SuiteConfig>;
 }

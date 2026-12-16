@@ -63,7 +63,7 @@ Encrypts `plaintext` so that any `threshold` of the `recipients`, together, can 
 - `recipients`: the N public keys, with 2 ≤ N ≤ 255. They must be distinct, even across encodings. Recipient i gets share i.
 - `threshold`: K, an integer with 2 ≤ K ≤ N.
 - `options.aad`: associated data, empty by default. It isn't stored, so `combine` must be given the same bytes.
-- `options.config`: the curve and cipher, as fields of eciesjs's `Config`. See [Suites](#suites).
+- `options.config`: the curve, the ECIES options and the cipher, as fields of eciesjs's `Config`. See [Suites](#suites).
 
 ### `decryptShare(secretKey, envelope): Uint8Array`
 
