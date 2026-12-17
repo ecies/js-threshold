@@ -16,6 +16,7 @@ import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
 import { outcomesWhileFlipping } from "./helpers/race";
+import { contentKey } from "./helpers/reference";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
 const PLAINTEXT = new TextEncoder().encode("secret");
@@ -547,8 +548,8 @@ describe("encryptWith", () => {
     expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
   });
 
-  // What `f` does, and how many arrays holding exactly PLAINTEXT's bytes it zeroes with fill(0)
-  function plaintextsZeroedBy(f: () => unknown): [string, number] {
+  // What `f` does, and how many arrays holding exactly `bytes` it zeroes with fill(0)
+  function copiesZeroedBy(bytes: Uint8Array, f: () => unknown): [string, number] {
     let zeroed = 0;
     const fill = Uint8Array.prototype.fill;
     Uint8Array.prototype.fill = function (
@@ -558,8 +559,8 @@ describe("encryptWith", () => {
       if (
         args.length === 1 &&
         args[0] === 0 &&
-        this.length === PLAINTEXT.length &&
-        this.every((byte, i) => byte === PLAINTEXT[i])
+        this.length === bytes.length &&
+        this.every((byte, i) => byte === bytes[i])
       ) {
         zeroed++;
       }
@@ -593,16 +594,16 @@ describe("encryptWith", () => {
     const notAKey = new Uint8Array(33);
 
     expect({
-      sealed: plaintextsZeroedBy(() =>
+      sealed: copiesZeroedBy(PLAINTEXT, () =>
         encryptWith(() => valid, recipients, 2, PLAINTEXT)
       ),
-      "a recipient that isn't a key": plaintextsZeroedBy(() =>
+      "a recipient that isn't a key": copiesZeroedBy(PLAINTEXT, () =>
         encryptWith(notDrawn, [notAKey, ...recipients.slice(1)], 2, PLAINTEXT)
       ),
-      "a wrap that fails": plaintextsZeroedBy(() =>
+      "a wrap that fails": copiesZeroedBy(PLAINTEXT, () =>
         encryptWith(() => failingWrap, recipients, 2, PLAINTEXT)
       ),
-      "a content nonce the cipher refuses": plaintextsZeroedBy(() =>
+      "a content nonce the cipher refuses": copiesZeroedBy(PLAINTEXT, () =>
         encryptWith(() => ({ ...refusedNonce, contentNonce }), recipients, 2, PLAINTEXT)
       ),
     }).toEqual({
@@ -610,6 +611,30 @@ describe("encryptWith", () => {
       "a recipient that isn't a key": ["InvalidArgument", 1],
       "a wrap that fails": ["Error", 1],
       "a content nonce the cipher refuses": ["Error", 1],
+    });
+  });
+
+  // The content key is derived from the data key after every wrap. Each key is computed
+  // first, since encryptWith zeroes the data key it's given.
+  it("zeroes the content key, whether it seals the content or not", async () => {
+    const valid = await drawn();
+    const refusedNonce = await drawn();
+    const contentNonce = Array.from(refusedNonce.contentNonce) as unknown as Uint8Array;
+    const validKey = contentKey(valid.dataKey);
+    const refusedKey = contentKey(refusedNonce.dataKey);
+
+    expect({
+      sealed: copiesZeroedBy(validKey, () =>
+        encryptWith(() => valid, recipients, 2, PLAINTEXT)
+      ),
+      "a content nonce the cipher refuses": copiesZeroedBy(refusedKey, () =>
+        encryptWith(() => ({ ...refusedNonce, contentNonce }), recipients, 2, PLAINTEXT)
+      ),
+    }).toEqual({
+      // Two each: noble's hkdf zeroes the block it derives the key in before it returns a copy,
+      // and sealContent zeroes that copy.
+      sealed: ["returned", 2],
+      "a content nonce the cipher refuses": ["Error", 2],
     });
   });
 
