@@ -6,7 +6,7 @@ const ENVELOPE_ID_OFFSET = 1;
 const INDEX_OFFSET = ENVELOPE_ID_OFFSET + DIGEST_LENGTH;
 const SHARE_OFFSET = INDEX_OFFSET + 1;
 // 67 bytes
-const ENCODED_SHARE_LENGTH = SHARE_OFFSET + SHAMIR_SHARE_LENGTH;
+export const ENCODED_SHARE_LENGTH = SHARE_OFFSET + SHAMIR_SHARE_LENGTH;
 
 export interface ShareFields {
   readonly envelopeId: Uint8Array;

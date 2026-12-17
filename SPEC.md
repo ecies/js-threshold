@@ -230,7 +230,7 @@ offset  size  field
 
 Errors are named after the conditions below. An implementation can report them in its own way, for example as error classes.
 
-In JavaScript, the caller's code can run while the inputs are checked: a getter among the arguments, or one that a byte check reads. That code can change a buffer that was checked before it, or detach or shrink it, and a view into a detached or shrunk buffer reads as empty. Another thread can write to a `SharedArrayBuffer` at any time. So at step 1, `encrypt` copies `plaintext` and `aad`, and `combine` copies `aad` and the envelope, and each reads only the copies after that. A change to the caller's buffers after step 1 then has no effect.
+In JavaScript, the caller's code can run while the inputs are checked: a getter among the arguments, or one that a byte check reads. That code can change a buffer that was checked before it, or detach or shrink it, and a view into a detached or shrunk buffer reads as empty. Another thread can write to a `SharedArrayBuffer` at any time. So at step 1, `encrypt` copies `plaintext` and `aad`, and `combine` copies `aad` and the envelope, and each reads only the copies after that. `combine` copies each share at step 2. A change to the caller's buffers after their copy then has no effect.
 
 In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Once checked, a byte string is read through a plain `Uint8Array` over its bytes, so its own `constructor`, `Symbol.species` and `Symbol.iterator` don't change what's read. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
 
@@ -278,7 +278,7 @@ On every path, zero the unwrapped share's copies that aren't returned, as far as
 A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`InvalidArgument` for a share at step 2, `MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
 
 1. **Check the aad, and parse** a copy of the envelope. If `aad` or `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`. The `aad` is checked first.
-2. **Check the shape.** First, `shares` must be a list of at most 255 shares. Otherwise: `InvalidArgument`, with no positions. A longer list can't pass step 6, since N ≤ 255. Then each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
+2. **Check the shape.** First, `shares` must be a list of at most 255 shares. Otherwise: `InvalidArgument`, with no positions. A longer list can't pass step 6, since N ≤ 255. Then each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Each share is copied once it passes this check, and the steps after it read only the copies. A share that isn't 67 bytes needn't be copied, since the next check refuses it. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
 3. **Check the envelope id.** Each share's id must match this envelope's. Otherwise: `WrongEnvelope`.
 4. **Check the index and x-coordinate.** Each share's index must be below N, and its x-coordinate must not be 0. Otherwise: `MalformedShare`.
 5. **Check the commitments.** Each share must match `commitment_i` for the index `i` it names. Otherwise: `CommitmentMismatch`.
@@ -291,7 +291,7 @@ A share's position `p` is its place in the `shares` argument. Each step checks e
 12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If decryption fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
 13. **Return** the plaintext.
 
-On every path, success or failure, zero `dk`, `contentKey` and the share copies, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
+On every path from step 2 on, success or failure, zero `dk`, `contentKey` and the share copies from step 2, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
 
 **Who causes each failure:**
 - Steps 8, 10 and 11 can't come from holders: every share already matched its commitment. Only the envelope's creator can cause them.

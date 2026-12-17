@@ -1,4 +1,5 @@
 import { Buffer } from "node:buffer";
+import { Worker } from "node:worker_threads";
 
 import { combine as interpolate, split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
@@ -37,6 +38,12 @@ const withByte = (bytes: Uint8Array, offset: number, value: number) => {
   out[offset] = value;
   return out;
 };
+
+// es2021's lib doesn't type resizable buffers
+const ResizableBuffer = ArrayBuffer as unknown as new (
+  byteLength: number,
+  options: { maxByteLength: number }
+) => ArrayBuffer & { resize(byteLength: number): void };
 
 // this envelope's id and the share's index, with share bytes no holder had; x stays as it was
 const garbled = (share: Uint8Array, index = share[33]) => {
@@ -303,6 +310,70 @@ describe("combine", () => {
       opening: PLAINTEXT,
       afterOpening: before,
     });
+  });
+
+  // #28: another thread can write to a share in a SharedArrayBuffer at any time. A worker flips
+  // one byte of y back and forth while combine runs, until each outcome it allows has come up
+  // often. A share that matched its commitment at step 5 must give the data key at step 10.
+  it(
+    "interpolates the bytes it checked, while another thread writes to a share",
+    async () => {
+      const { envelope, shares } = opened();
+      const shared = new Uint8Array(new SharedArrayBuffer(shares[1].length));
+      shared.set(shares[1]);
+      // a share is version (1) ‖ envelope id (32) ‖ index (1) ‖ y (32) ‖ x (1)
+      const worker = new Worker(new URL("./helpers/flip-byte.mjs", import.meta.url), {
+        workerData: { buffer: shared.buffer, offset: 39 },
+      });
+      const counts: Record<string, number> = {};
+      try {
+        await new Promise((resolve) => worker.once("message", resolve));
+        const deadline = Date.now() + 30_000;
+        while (
+          ((counts.opened ?? 0) < 200 || (counts.CommitmentMismatch ?? 0) < 200) &&
+          Date.now() < deadline
+        ) {
+          let outcome = "opened";
+          try {
+            combine(envelope, [shares[0], shared]);
+          } catch (e) {
+            outcome = e instanceof ThresholdError ? e.code : `threw ${e}`;
+          }
+          counts[outcome] = (counts[outcome] ?? 0) + 1;
+        }
+      } finally {
+        await worker.terminate();
+      }
+
+      expect({
+        outcomes: Object.keys(counts).sort(),
+        "opened 200 times": (counts.opened ?? 0) >= 200,
+        "CommitmentMismatch 200 times": (counts.CommitmentMismatch ?? 0) >= 200,
+      }).toEqual({
+        outcomes: ["CommitmentMismatch", "opened"],
+        "opened 200 times": true,
+        "CommitmentMismatch 200 times": true,
+      });
+    },
+    SLOW_TEST_TIMEOUT
+  );
+
+  // A share's byte check reads its constructor, which can run the caller's code after an
+  // earlier share passed its own check.
+  it("opens with a share whose buffer shrinks after its check, during a later share's", () => {
+    const { envelope, shares } = opened();
+    const { length } = shares[0];
+    const buffer = new ResizableBuffer(length, { maxByteLength: length });
+    const first = new Uint8Array(buffer, 0, length);
+    first.set(shares[0]);
+    const second = Object.setPrototypeOf(Uint8Array.from(shares[1]), {
+      get constructor() {
+        buffer.resize(0);
+        return Uint8Array;
+      },
+    });
+
+    expect(returnedOrThrown(() => combine(envelope, [first, second]))).toEqual(PLAINTEXT);
   });
 
   // No envelope has more than 255 recipients, and no two shares may name the same one, so more
@@ -599,6 +670,58 @@ describe("combine zeroes its secrets", () => {
         "data key": 1,
         "content key": 0,
         "share copies": [true, true, true],
+      },
+    });
+  });
+
+  it("zeroes its copies of the shares when it fails at steps 2 to 8, before it interpolates", async () => {
+    const dataKey = new Uint8Array(32).fill(7);
+    const { envelope, shares } = await builtWith(await split(dataKey, 3, 2), dataKey);
+    const [s0, s1] = shares;
+    const buffer = new ResizableBuffer(s1.length, { maxByteLength: s1.length });
+    const shrunk = new Uint8Array(buffer, 0, s1.length);
+    shrunk.set(s1);
+    buffer.resize(0);
+
+    expect({
+      "a share in a shrunk buffer, at step 2": seen(envelope, [s0, shrunk], dataKey),
+      "a share of 68 bytes, at step 2's length check": seen(
+        envelope,
+        [s0, concat(s1, new Uint8Array(1))],
+        dataKey
+      ),
+      "a share that doesn't match its commitment, at step 5": seen(
+        envelope,
+        [s0, withByte(s1, 39, s1[39] ^ 1)],
+        dataKey
+      ),
+      "fewer than K shares, at step 7": seen(envelope, [s0], dataKey),
+    }).toEqual({
+      // the shrunk share fails the byte check, so combine has no copy of it
+      "a share in a shrunk buffer, at step 2": {
+        outcome: "InvalidArgument",
+        "data key": 0,
+        "content key": 0,
+        "share copies": [true, false],
+      },
+      // nor of a share that isn't 67 bytes, whatever its size
+      "a share of 68 bytes, at step 2's length check": {
+        outcome: "MalformedShare",
+        "data key": 0,
+        "content key": 0,
+        "share copies": [true, false],
+      },
+      "a share that doesn't match its commitment, at step 5": {
+        outcome: "CommitmentMismatch",
+        "data key": 0,
+        "content key": 0,
+        "share copies": [true, true],
+      },
+      "fewer than K shares, at step 7": {
+        outcome: "NotEnoughShares",
+        "data key": 0,
+        "content key": 0,
+        "share copies": [true],
       },
     });
   });
