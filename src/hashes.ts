@@ -1,4 +1,4 @@
-import { hkdf } from "@noble/hashes/hkdf";
+import { expand, extract } from "@noble/hashes/hkdf";
 import { sha256 } from "@noble/hashes/sha2";
 import { concatBytes, utf8ToBytes } from "@noble/hashes/utils";
 
@@ -35,11 +35,22 @@ export function wrapAD(index: number, prelude: Uint8Array): Uint8Array {
   return concatBytes(WRAP, Uint8Array.of(index), prelude);
 }
 
-// HKDF's salt is empty: noble's default, a hash-length zero salt, gives the same key
 export function contentKey(dataKey: Uint8Array): Uint8Array {
-  return hkdf(sha256, dataKey, undefined, CONTENT, CONTENT_KEY_LENGTH);
+  return derive(dataKey, CONTENT, CONTENT_KEY_LENGTH);
 }
 
 export function keyCheck(dataKey: Uint8Array): Uint8Array {
-  return hkdf(sha256, dataKey, undefined, KEY_CHECK, KEY_CHECK_LENGTH);
+  return derive(dataKey, KEY_CHECK, KEY_CHECK_LENGTH);
+}
+
+// HKDF in its two steps, since noble's one-step hkdf doesn't zero the PRK between them. The
+// PRK gives the content key as the data key does: `info` is public.
+function derive(dataKey: Uint8Array, info: Uint8Array, length: number): Uint8Array {
+  // the salt is empty: noble's default, a hash-length zero salt, gives the same PRK
+  const prk = extract(sha256, dataKey);
+  try {
+    return expand(sha256, prk, info, length);
+  } finally {
+    prk.fill(0);
+  }
 }

@@ -9,6 +9,7 @@ import { xchacha20poly1305 } from "@noble/ciphers/chacha";
 import { ed25519, x25519 } from "@noble/curves/ed25519";
 import { secp256k1 } from "@noble/curves/secp256k1";
 import { hkdf } from "@noble/hashes/hkdf";
+import { hmac } from "@noble/hashes/hmac";
 import { sha256, sha512 } from "@noble/hashes/sha2";
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils";
 import { combine, split } from "shamir-secret-sharing";
@@ -42,6 +43,8 @@ export const contentKey = (dk: Uint8Array) =>
   kdf(dk, ascii("ecies-threshold/v1/content"));
 export const keyCheck = (dk: Uint8Array) =>
   kdf(dk, ascii("ecies-threshold/v1/key-check"));
+// the PRK both are expanded from: RFC 5869's HKDF-Extract(salt, IKM) is HMAC-Hash(salt, IKM)
+export const prkOf = (dk: Uint8Array) => hmac(sha256, EMPTY, dk);
 
 function aead(suite: Suite, key: Uint8Array, nonce: Uint8Array, ad: Uint8Array) {
   return suite.symmetricAlgorithm === "aes-256-gcm"
