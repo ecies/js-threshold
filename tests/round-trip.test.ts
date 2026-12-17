@@ -334,20 +334,35 @@ describe("encrypt, decryptShare and combine", () => {
     }).toEqual({ "arrays from another realm": [true, true], opened: PLAINTEXT });
   });
 
+  // Each input's snapshot is taken before the first call that's given it, so it can't hold a
+  // change that call made.
   it("leave their inputs as they were", async () => {
     const holders = keyPairs("ed25519", 3);
     const recipients = holders.map((h) => h.publicKey);
+    const secretKeys = holders.map((h) => h.secretKey);
     const plaintext = Uint8Array.from(PLAINTEXT);
+    const aad = new TextEncoder().encode("prod/app.env");
     const config = { ellipticCurve: "ed25519" } as const;
-    const envelope = encrypt(recipients, 2, plaintext, { config });
-    const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
-    const before = structuredClone({ recipients, plaintext, envelope, shares });
+    const before = structuredClone({ recipients, secretKeys, plaintext, aad, config });
 
-    encrypt(recipients, 2, plaintext, { config });
-    combine(envelope, shares);
-    expect(() => combine(envelope, [shares[0], shares[0]])).toThrow(ThresholdError);
+    const envelope = encrypt(recipients, 2, plaintext, { aad, config });
+    const envelopeBefore = structuredClone(envelope);
+    const shares = secretKeys.map((sk) => decryptShare(sk, envelope));
+    const sharesBefore = structuredClone(shares);
+    const opened = combine(envelope, shares, { aad });
+    const refused = await codeOf(() =>
+      combine(envelope, [shares[0], shares[0]], { aad })
+    );
 
-    expect({ recipients, plaintext, envelope, shares }).toEqual(before);
+    expect({
+      opened,
+      refused,
+      inputs: { recipients, secretKeys, plaintext, aad, config, envelope, shares },
+    }).toEqual({
+      opened: PLAINTEXT,
+      refused: "DuplicateShare",
+      inputs: { ...before, envelope: envelopeBefore, shares: sharesBefore },
+    });
   });
 
   it("make SPEC.md's sizes: 2-of-3 on suite 0x01 has 650 bytes of overhead", async () => {
