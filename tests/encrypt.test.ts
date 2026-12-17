@@ -472,6 +472,22 @@ describe("encryptWith", () => {
     expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
   });
 
+  // Only wrapShare calls encapsulate, so the error comes from the last wrap, after the others.
+  it("zeroes them when a wrap fails", async () => {
+    const draws = await drawn();
+    const failure = new Error("no shared key");
+    Object.assign(draws.wraps[2].ephemeral, {
+      encapsulate: () => {
+        throw failure;
+      },
+    });
+    await expect(encryptWith(async () => draws, recipients, 2, PLAINTEXT)).rejects.toBe(
+      failure
+    );
+
+    expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
+  });
+
   // so a getter that throws leaves no secret to zero
   it("draws nothing when reading its options throws", async () => {
     let draws = 0;

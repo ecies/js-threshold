@@ -1,15 +1,15 @@
+import { concatBytes } from "@noble/hashes/utils";
+
 import { allDistinct } from "./bytes";
-import { TAG_LENGTH } from "./consts";
+import { DIGEST_LENGTH, KEY_CHECK_LENGTH, TAG_LENGTH } from "./consts";
 import { ThresholdError } from "./errors";
 import { getSuite, type Suite } from "./suites";
 
 const ENVELOPE_VERSION = 0x01;
 // version, suite, K and N
 const FIXED_FIELDS_LENGTH = 4;
-const KEY_CHECK_LENGTH = 32;
 // the recipient table starts after the key check, at 36
 const TABLE_OFFSET = FIXED_FIELDS_LENGTH + KEY_CHECK_LENGTH;
-const DIGEST_LENGTH = 32;
 // a recipient table entry: the fingerprint, then the commitment
 const ENTRY_LENGTH = 2 * DIGEST_LENGTH;
 
@@ -45,9 +45,22 @@ export interface PreludeFields {
 }
 
 /**
- * Writes the prelude. The header is the prelude followed by the wrapped shares, and the
- * envelope is the header followed by the content. The caller checks the fields first.
+ * Writes an envelope: the prelude, the wrapped shares, then the content. `wrap` gets the
+ * prelude, which each wrapped share's associated data covers, and returns the wrapped shares
+ * in recipient order. `seal` gets the header, which the content's associated data starts
+ * with, and returns the content. The caller checks the fields first.
  */
+export function encodeEnvelope(
+  fields: PreludeFields,
+  wrap: (prelude: Uint8Array) => readonly Uint8Array[],
+  seal: (header: Uint8Array) => Uint8Array
+): Uint8Array {
+  const prelude = encodePrelude(fields);
+  const header = concatBytes(prelude, ...wrap(prelude));
+  return concatBytes(header, seal(header));
+}
+
+/** Writes the prelude, the start of `encodeEnvelope`'s output. */
 export function encodePrelude(fields: PreludeFields): Uint8Array {
   const n = fields.recipients.length;
   const prelude = new Uint8Array(TABLE_OFFSET + n * ENTRY_LENGTH);

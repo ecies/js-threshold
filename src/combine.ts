@@ -3,14 +3,12 @@ import { combine as interpolate } from "shamir-secret-sharing";
 
 import { itemsOf, optionsOf } from "./arguments";
 import { checkBytes, readableView } from "./bytes";
-import { MAX_RECIPIENTS, SHAMIR_SHARE_LENGTH } from "./consts";
+import { MAX_RECIPIENTS } from "./consts";
 import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
 import { type ErrorCode, ThresholdError } from "./errors";
 import { commitment, envelopeId, keyCheck } from "./hashes";
-import { decodeShare } from "./share";
-
-const X_OFFSET = SHAMIR_SHARE_LENGTH - 1;
+import { decodeShare, xCoordinate } from "./share";
 
 export interface CombineOptions {
   /** The associated data `encrypt` was given, empty by default. */
@@ -57,7 +55,7 @@ export async function combine(
   );
   rejectAt(
     "MalformedShare",
-    fields.map((f) => f.index >= n || f.share[X_OFFSET] === 0),
+    fields.map((f) => f.index >= n || xCoordinate(f.share) === 0),
     "name no recipient, or have x-coordinate 0"
   );
   rejectAt(
@@ -79,7 +77,7 @@ export async function combine(
       `${fields.length} shares, and the threshold is ${k}`
     );
   }
-  const xs = fields.map((f) => f.share[X_OFFSET]);
+  const xs = fields.map((f) => xCoordinate(f.share));
   if (xs.some((x, p) => xs.indexOf(x) < p)) {
     throw new ThresholdError(
       "InconsistentShares",

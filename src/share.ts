@@ -1,8 +1,9 @@
-import { SHAMIR_SHARE_LENGTH } from "./consts";
+import { DIGEST_LENGTH, SHAMIR_SHARE_LENGTH } from "./consts";
 
 const SHARE_FORMAT_VERSION = 0x01;
-const ENVELOPE_ID_LENGTH = 32;
-const INDEX_OFFSET = 1 + ENVELOPE_ID_LENGTH;
+// the version byte, then the envelope id, the index and the Shamir share
+const ENVELOPE_ID_OFFSET = 1;
+const INDEX_OFFSET = ENVELOPE_ID_OFFSET + DIGEST_LENGTH;
 const SHARE_OFFSET = INDEX_OFFSET + 1;
 // 67 bytes
 const ENCODED_SHARE_LENGTH = SHARE_OFFSET + SHAMIR_SHARE_LENGTH;
@@ -15,11 +16,16 @@ export interface ShareFields {
   readonly share: Uint8Array;
 }
 
+/** A Shamir share's x-coordinate, its last byte. */
+export function xCoordinate(share: Uint8Array): number {
+  return share[SHAMIR_SHARE_LENGTH - 1];
+}
+
 /** Writes a share in SPEC.md's share format, into a new array. */
 export function encodeShare(fields: ShareFields): Uint8Array {
   const out = new Uint8Array(ENCODED_SHARE_LENGTH);
   out[0] = SHARE_FORMAT_VERSION;
-  out.set(fields.envelopeId, 1);
+  out.set(fields.envelopeId, ENVELOPE_ID_OFFSET);
   out[INDEX_OFFSET] = fields.index;
   out.set(fields.share, SHARE_OFFSET);
   return out;
@@ -36,7 +42,7 @@ export function decodeShare(bytes: Uint8Array): ShareFields | undefined {
     return undefined;
   }
   return {
-    envelopeId: bytes.subarray(1, INDEX_OFFSET),
+    envelopeId: bytes.subarray(ENVELOPE_ID_OFFSET, INDEX_OFFSET),
     index: bytes[INDEX_OFFSET],
     share: bytes.subarray(SHARE_OFFSET),
   };
