@@ -23,9 +23,6 @@ importers:
       eciesjs:
         specifier: ^0.5.2
         version: 0.5.2
-      shamir-secret-sharing:
-        specifier: 0.0.4
-        version: 0.0.4
     devDependencies:
       '@biomejs/biome':
         specifier: 2.6.9
@@ -36,6 +33,9 @@ importers:
       '@vitest/coverage-v8':
         specifier: ^5.1.2
         version: 5.1.2(vitest@5.1.2)
+      shamir-secret-sharing:
+        specifier: 0.0.4
+        version: 0.0.4
       typescript:
         specifier: ^7.0.2
         version: 7.0.2

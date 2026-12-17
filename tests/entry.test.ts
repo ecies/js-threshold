@@ -580,9 +580,10 @@ describe("the package entry", () => {
       expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
     });
 
-    // encrypt and combine await before they read these bytes, so a caller can shrink the
-    // buffer after the call
-    it(`rejects a plaintext or aad whose buffer shrinks while the call runs, with ${symmetricAlgorithm}`, async () => {
+    // encrypt awaits before it reads these bytes, so a caller can shrink the buffer after the
+    // call. combine reads its aad before it returns its promise, so a shrink after the call
+    // comes too late to change what it read.
+    it(`rejects a plaintext or aad whose buffer shrinks while encrypt runs, and opens with the aad combine was called with, with ${symmetricAlgorithm}`, async () => {
       const plaintext = resizableView(utf8("hello"));
       const sealingPlaintext = encrypt(recipients(), 2, plaintext.view, { config });
       plaintext.buffer.resize(0);
@@ -610,7 +611,7 @@ describe("the package entry", () => {
       }).toEqual({
         "encrypt's plaintext": "InvalidArgument",
         "encrypt's aad": "InvalidArgument",
-        "combine's aad": "InvalidArgument",
+        "combine's aad": "resolved",
       });
     });
 
@@ -638,16 +639,23 @@ describe("the package entry", () => {
       expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
     });
 
-    // combine awaits before it reads the key check, the header and the content, so a caller
-    // can change the envelope's buffer after the call
+    // combine reads each share at step 2, after it parses the envelope at step 1, so a getter
+    // there changes the envelope's buffer during the call
     it(`combine opens the envelope it was called with when its buffer changes during the call, with ${symmetricAlgorithm}`, async () => {
       const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
       const shares = sharesOf(envelope);
-      // what combine returns, decoded, or the code it rejects with
+      // what combine returns, decoded, or the code it rejects with, when reading the second
+      // share makes the change
       const openedAfter = async (bytes: Uint8Array, change: () => void) => {
-        const opening = combine(bytes, shares);
-        change();
-        return opening.then(
+        const input = [shares[0]];
+        Object.defineProperty(input, 1, {
+          get: () => {
+            change();
+            return shares[1];
+          },
+          enumerable: true,
+        });
+        return combine(bytes, input).then(
           (plaintext) => new TextDecoder().decode(plaintext),
           (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
         );

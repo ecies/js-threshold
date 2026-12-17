@@ -145,7 +145,7 @@ At the limit, 255 recipients with suite `0x01`, the overhead is 49,538 bytes.
 - **No sender authentication:** anyone with the recipients' public keys can make a valid envelope.
 - **No revocation:** encrypting again to a new set of recipients doesn't affect copies of old envelopes. Rotate the secrets when someone leaves.
 - **Recipient privacy:** the envelope holds a fingerprint of each recipient's public key, so anyone with a candidate key can test whether it's a recipient.
-- **Side channels:** `shamir-secret-sharing` looks up tables at indexes taken from secret bytes, and JavaScript makes no constant-time guarantees. Zeroing secrets in memory is best effort.
+- **Side channels:** the secret sharing's arithmetic uses no table index or branch that depends on a secret byte, but JavaScript makes no constant-time guarantees. Zeroing secrets in memory is best effort.
 
 [SPEC.md's security considerations](./SPEC.md#security-considerations) give the details.
 

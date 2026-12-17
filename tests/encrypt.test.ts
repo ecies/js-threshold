@@ -358,8 +358,9 @@ describe("encrypt's random values", () => {
 describe("when the random generator fails", () => {
   // The generator is a system boundary, so the test swaps in one that throws at a chosen
   // call. On x25519, eciesjs draws each ephemeral key as 32 bytes, as encrypt draws the data
-  // key. split draws K − 1 bytes at a time and 255 once, and suite 0x11's nonces are 16
-  // bytes, so every 32-byte value drawn is the data key or an ephemeral key.
+  // key. At K = 2, the shares' coefficients are 32 bytes too. The x-coordinates take 4 bytes
+  // per share, 12 here, and suite 0x11's nonces are 16 bytes, so every 32-byte value drawn is
+  // the data key, the coefficients or an ephemeral key.
   const recipients = keysOf("x25519", 3);
   const config = { ellipticCurve: "x25519" } as const;
   const source = globalThis.crypto;
@@ -389,10 +390,10 @@ describe("when the random generator fails", () => {
     }
   };
 
-  it("encrypt zeroes the data key and the ephemeral keys drawn so far, at whichever call it fails", async () => {
+  it("encrypt zeroes the data key, the coefficients and the ephemeral keys drawn so far, at whichever call it fails", async () => {
     const whole = await encryptFailingAt(Number.POSITIVE_INFINITY);
     expect(whole.outcome).toBe("sealed");
-    expect(whole.secrets).toHaveLength(4);
+    expect(whole.secrets).toHaveLength(5);
 
     const outcomes: string[] = [];
     const expected: string[] = [];

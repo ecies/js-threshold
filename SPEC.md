@@ -245,7 +245,7 @@ In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: o
 5. **Encrypt the content** with `contentKey` and its nonce. If `plaintext` or `aad` isn't a byte string, or can't be read in full: `InvalidArgument`.
 6. **Return** `header ‖ nonce ‖ tag ‖ ciphertext`.
 
-On every path, success or failure, zero `dk`, `contentKey`, the shares, and each wrap's `e` and `k`, as far as the platform allows.
+On every path, success or failure, zero `dk`, the polynomials' other coefficients, `contentKey`, the shares, and each wrap's `e` and `k`, as far as the platform allows. With the coefficients, any one share gives `dk`.
 
 ### Parsing an envelope
 
@@ -327,7 +327,7 @@ On every path, success or failure, zero `dk`, `contentKey` and the share copies,
 - **No revocation:** re-encrypting to a new set of recipients doesn't affect copies of old envelopes.
 - **Nonces:** every envelope draws a fresh data key, so a content key never encrypts twice. The nonce is random anyway.
 - **Side channels:**
-  - The reference implementation uses shamir-secret-sharing 0.0.4. Its GF(2^8) arithmetic looks up log and exp tables at indexes taken from secret bytes, as HashiCorp Vault's does. On shared hardware, that can leak through cache timing.
+  - GF(2^8) arithmetic that looks up log and exp tables at indexes taken from secret bytes, as shamir-secret-sharing 0.0.4's does, can leak through cache timing on shared hardware. The reference implementation's multiplication masks instead, so in its source no table index or branch depends on a secret byte. Its division takes only x-coordinates, which aren't secret.
   - JavaScript gives no general constant-time guarantees.
   - Zeroing memory is best effort in JavaScript.
 

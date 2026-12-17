@@ -49,13 +49,13 @@
     "@noble/ciphers": "^1.3.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.2",
-    "eciesjs": "^0.5.2",
-    "shamir-secret-sharing": "0.0.4"
+    "eciesjs": "^0.5.2"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.9",
     "@types/node": "^26.6.12",
     "@vitest/coverage-v8": "^5.1.2",
+    "shamir-secret-sharing": "0.0.4",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
