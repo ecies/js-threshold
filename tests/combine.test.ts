@@ -9,10 +9,11 @@ import {
   decryptShare,
   type ErrorCode,
   encrypt,
+  ThresholdError,
 } from "../src";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { keyPairs } from "./helpers/keys";
-import { build, concat } from "./helpers/reference";
+import { build, concat, contentKey } from "./helpers/reference";
 import { SPEC_SUITES } from "./helpers/spec-suites";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
@@ -394,19 +395,21 @@ describe("combine", () => {
   );
 });
 
+// a 2-of-N envelope that wraps the given shares, under the key check of the given data key
+async function builtWith(shares: Uint8Array[], dataKey: Uint8Array) {
+  const holders = keyPairs("secp256k1", shares.length);
+  const envelope = await build({
+    suite: SUITE,
+    threshold: 2,
+    recipients: holders.map((h) => h.publicKey),
+    plaintext: PLAINTEXT,
+    dataKey,
+    shares,
+  });
+  return { envelope, shares: holders.map((h) => decryptShare(h.secretKey, envelope)) };
+}
+
 describe("combine, on an envelope its encryptor built wrong", () => {
-  async function builtWith(shares: Uint8Array[], dataKey: Uint8Array) {
-    const holders = keyPairs("secp256k1", shares.length);
-    const envelope = await build({
-      suite: SUITE,
-      threshold: 2,
-      recipients: holders.map((h) => h.publicKey),
-      plaintext: PLAINTEXT,
-      dataKey,
-      shares,
-    });
-    return { envelope, shares: holders.map((h) => decryptShare(h.secretKey, envelope)) };
-  }
   const dataKey = new Uint8Array(32).fill(7);
 
   it("rejects two shares with one x-coordinate as InconsistentShares", async () => {
@@ -465,5 +468,124 @@ describe("combine, on an envelope its encryptor built wrong", () => {
     for (const input of [[s0, s1], [s1, s2], [s2, s0], shares]) {
       expect(await codeOf(() => combine(envelope, input))).toBe("InconsistentShares");
     }
+  });
+});
+
+describe("combine zeroes its secrets", () => {
+  const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+    a.length === b.length && a.every((byte, i) => byte === b[i]);
+  // the share's last 33 bytes: its y-coordinates, then x
+  const shamirShare = (share: Uint8Array) => share.subarray(share.length - 33);
+
+  // What combine does, and the bytes of each Uint8Array it zeroes with fill(0), as they were
+  // just before. noble zeroes its hash buffers the same way, so a secret it hashed turns up
+  // inside longer arrays: the data key and the content key count only as whole arrays.
+  async function zeroedBy(envelope: Uint8Array, shares: Uint8Array[], aad?: Uint8Array) {
+    const zeroed: Uint8Array[] = [];
+    const fill = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (
+      this: Uint8Array,
+      ...args: Parameters<typeof fill>
+    ) {
+      if (args.length === 1 && args[0] === 0) {
+        zeroed.push(Uint8Array.from(this));
+      }
+      return fill.apply(this, args);
+    };
+    const outcome = await Promise.resolve()
+      .then(() => combine(envelope, shares, { aad }))
+      .then(
+        () => "opened",
+        (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
+      )
+      .finally(() => {
+        Uint8Array.prototype.fill = fill;
+      });
+    return { outcome, zeroed };
+  }
+
+  // the outcome, how many zeroed arrays are the data key and the content key, and whether a
+  // zeroed array ends with each share's Shamir share
+  async function seen(
+    envelope: Uint8Array,
+    shares: Uint8Array[],
+    dataKey: Uint8Array,
+    aad?: Uint8Array
+  ) {
+    const { outcome, zeroed } = await zeroedBy(envelope, shares, aad);
+    const key = contentKey(dataKey);
+    return {
+      outcome,
+      "data key": zeroed.filter((z) => sameBytes(z, dataKey)).length,
+      "content key": zeroed.filter((z) => sameBytes(z, key)).length,
+      "share copies": shares.map((share) =>
+        zeroed.some(
+          (z) => z.length >= 33 && sameBytes(shamirShare(z), shamirShare(share))
+        )
+      ),
+    };
+  }
+
+  it("zeroes the data key, the content key and its copies of the shares, whether it opens the envelope or not", async () => {
+    const dataKey = new Uint8Array(32).fill(7);
+    const valid = await builtWith(await split(dataKey, 3, 2), dataKey);
+    const otherKey = new Uint8Array(32).fill(8);
+    const wrongKey = await builtWith(await split(otherKey, 3, 2), dataKey);
+    const offPolynomial = await split(dataKey, 3, 2);
+    offPolynomial[2][0] ^= 1;
+    const wrongShare = await builtWith(offPolynomial, dataKey);
+    const [s0, s1] = valid.shares;
+
+    expect({
+      "opened, with a share after the first K": await seen(
+        valid.envelope,
+        valid.shares,
+        dataKey
+      ),
+      "the wrong aad, at step 12": await seen(
+        valid.envelope,
+        [s0, s1],
+        dataKey,
+        PLAINTEXT
+      ),
+      "the wrong data key, at step 10": await seen(
+        wrongKey.envelope,
+        wrongKey.shares.slice(0, 2),
+        otherKey
+      ),
+      "a share off the polynomial, at step 11": await seen(
+        wrongShare.envelope,
+        wrongShare.shares,
+        dataKey
+      ),
+    }).toEqual({
+      // Two data keys: the first K shares' and the same key from swapping the third share in
+      // for the second. Two content keys: noble's hkdf zeroes the block it derives the key in
+      // before it returns a copy, and openContent zeroes that copy.
+      "opened, with a share after the first K": {
+        outcome: "opened",
+        "data key": 2,
+        "content key": 2,
+        "share copies": [true, true, true],
+      },
+      "the wrong aad, at step 12": {
+        outcome: "DecryptionFailed",
+        "data key": 1,
+        "content key": 2,
+        "share copies": [true, true],
+      },
+      "the wrong data key, at step 10": {
+        outcome: "InconsistentShares",
+        "data key": 1,
+        "content key": 0,
+        "share copies": [true, true],
+      },
+      "a share off the polynomial, at step 11": {
+        outcome: "InconsistentShares",
+        "data key": 1,
+        "content key": 0,
+        "share copies": [true, true, true],
+      },
+    });
   });
 });

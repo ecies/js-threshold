@@ -38,7 +38,8 @@ export const envelopeId = (prelude: Uint8Array) =>
   hashOf("ecies-threshold/v1/envelope-id", prelude);
 export const wrapAD = (i: number, prelude: Uint8Array) =>
   concat(ascii("ecies-threshold/v1/wrap"), Uint8Array.of(i), prelude);
-const contentKey = (dk: Uint8Array) => kdf(dk, ascii("ecies-threshold/v1/content"));
+export const contentKey = (dk: Uint8Array) =>
+  kdf(dk, ascii("ecies-threshold/v1/content"));
 export const keyCheck = (dk: Uint8Array) =>
   kdf(dk, ascii("ecies-threshold/v1/key-check"));
 
