@@ -1,5 +1,4 @@
 import { Buffer } from "node:buffer";
-import { Worker } from "node:worker_threads";
 
 import { combine as interpolate, split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
@@ -14,6 +13,7 @@ import {
 } from "../src";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { keyPairs } from "./helpers/keys";
+import { outcomesWhileFlipping } from "./helpers/race";
 import { build, concat, contentKey } from "./helpers/reference";
 import { SPEC_SUITES } from "./helpers/spec-suites";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
@@ -322,37 +322,20 @@ describe("combine", () => {
       const shared = new Uint8Array(new SharedArrayBuffer(shares[1].length));
       shared.set(shares[1]);
       // a share is version (1) ‖ envelope id (32) ‖ index (1) ‖ y (32) ‖ x (1)
-      const worker = new Worker(new URL("./helpers/flip-byte.mjs", import.meta.url), {
-        workerData: { buffer: shared.buffer, offset: 39 },
-      });
-      const counts: Record<string, number> = {};
-      try {
-        await new Promise((resolve) => worker.once("message", resolve));
-        const deadline = Date.now() + 30_000;
-        while (
-          ((counts.opened ?? 0) < 200 || (counts.CommitmentMismatch ?? 0) < 200) &&
-          Date.now() < deadline
-        ) {
-          let outcome = "opened";
-          try {
-            combine(envelope, [shares[0], shared]);
-          } catch (e) {
-            outcome = e instanceof ThresholdError ? e.code : `threw ${e}`;
-          }
-          counts[outcome] = (counts[outcome] ?? 0) + 1;
-        }
-      } finally {
-        await worker.terminate();
-      }
+      const outcomes = await outcomesWhileFlipping(
+        shared,
+        39,
+        0x01,
+        () => {
+          combine(envelope, [shares[0], shared]);
+          return "opened";
+        },
+        ["CommitmentMismatch", "opened"]
+      );
 
-      expect({
-        outcomes: Object.keys(counts).sort(),
-        "opened 200 times": (counts.opened ?? 0) >= 200,
-        "CommitmentMismatch 200 times": (counts.CommitmentMismatch ?? 0) >= 200,
-      }).toEqual({
+      expect(outcomes).toEqual({
         outcomes: ["CommitmentMismatch", "opened"],
-        "opened 200 times": true,
-        "CommitmentMismatch 200 times": true,
+        "under 200 times": [],
       });
     },
     SLOW_TEST_TIMEOUT

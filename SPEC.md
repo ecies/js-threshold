@@ -230,7 +230,7 @@ offset  size  field
 
 Errors are named after the conditions below. An implementation can report them in its own way, for example as error classes.
 
-In JavaScript, the caller's code can run while the inputs are checked: a getter among the arguments, or one that a byte check reads. That code can change a buffer that was checked before it, or detach or shrink it, and a view into a detached or shrunk buffer reads as empty. Another thread can write to a `SharedArrayBuffer` at any time. So at step 1, `encrypt` copies `plaintext` and `aad`, and `combine` copies `aad` and the envelope, and each reads only the copies after that. `combine` copies each share at step 2. A change to the caller's buffers after their copy then has no effect.
+In JavaScript, the caller's code can run while the inputs are checked: a getter among the arguments, or one that a byte check reads. That code can change a buffer that was checked before it, or detach or shrink it, and a view into a detached or shrunk buffer reads as empty. Another thread can write to a `SharedArrayBuffer` at any time. So at step 1, `encrypt` copies `plaintext` and `aad`, then each public key as it checks it, and `combine` copies `aad` and the envelope. `combine` copies each share at step 2. `decryptShare` copies the envelope and `sk` as it checks them. Each reads only the copies after that, so a change to the caller's buffers after their copy has no effect.
 
 In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Once checked, a byte string is read through a plain `Uint8Array` over its bytes, so its own `constructor`, `Symbol.species` and `Symbol.iterator` don't change what's read. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
 
@@ -261,15 +261,15 @@ Both `decryptShare` and `combine` start here. Each check runs in order, before a
 
 ### decryptShare(sk, envelope)
 
-1. **Parse** the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
-2. **Check the secret key.** If `sk` isn't a byte string, or isn't a valid secret key on the suite's curve: `InvalidArgument`.
+1. **Parse** a copy of the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
+2. **Check the secret key.** If `sk` isn't a byte string, or isn't a valid secret key on the suite's curve: `InvalidArgument`. `sk` is copied once it is a byte string, and the steps after that read only the copy.
 3. **Find the entry.** Derive `pk*` from `sk`, then find the entry with its fingerprint. If there is none: `NotARecipient`.
 4. **Unwrap.** Check `E`, then unwrap `wrapped_i` with `sk` and `wrapAD_i` (see [Unwrapping](#wrapped-shares)). If `E` is invalid or decryption fails: `ShareDecryptionFailed`. The share isn't for `sk`, or the entry was altered, crafted or copied from another envelope.
 5. **Check the commitment.** If the share doesn't match `commitment_i`: `CommitmentMismatch`. The envelope was built wrong, and this share must not be handed in.
 6. **Check the x-coordinate.** If it is 0: `MalformedShare`.
 7. **Return** the share in the share format.
 
-On every path, zero the unwrapped share's copies that aren't returned, as far as the platform allows.
+On every path, zero the unwrapped share's copies that aren't returned and any copy of `sk`, as far as the platform allows.
 
 ### combine(envelope, shares, aad)
 

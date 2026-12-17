@@ -15,6 +15,7 @@ import {
 import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
+import { outcomesWhileFlipping } from "./helpers/race";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
 const PLAINTEXT = new TextEncoder().encode("secret");
@@ -327,6 +328,41 @@ describe("encrypt accepts", () => {
     const envelope = encrypt(recipients, 2, PLAINTEXT);
     expect(decryptShare(holders[1].secretKey, envelope)[33]).toBe(1);
   });
+});
+
+describe("encrypt, while another thread writes to a recipient's key", () => {
+  // Another thread can write to a key in a SharedArrayBuffer at any time. A worker sets and
+  // clears bit 255 of recipient 1's x25519 key while encrypt runs; with the bit set, the key
+  // isn't canonical. encrypt must refuse the key, or seal for the canonical key it checked,
+  // which recipient 1's secret key then finds.
+  it(
+    "seals for the key it checked, or refuses it",
+    async () => {
+      const holders = keyPairs("x25519", 2);
+      const shared = new Uint8Array(new SharedArrayBuffer(32));
+      shared.set(holders[1].publicKey);
+      const config = { ellipticCurve: "x25519" } as const;
+      const outcomes = await outcomesWhileFlipping(
+        shared,
+        31,
+        0x80,
+        () => {
+          const envelope = encrypt([holders[0].publicKey, shared], 2, PLAINTEXT, {
+            config,
+          });
+          decryptShare(holders[1].secretKey, envelope);
+          return "sealed";
+        },
+        ["InvalidArgument", "sealed"]
+      );
+
+      expect(outcomes).toEqual({
+        outcomes: ["InvalidArgument", "sealed"],
+        "under 200 times": [],
+      });
+    },
+    SLOW_TEST_TIMEOUT
+  );
 });
 
 describe("encrypt's random values", () => {

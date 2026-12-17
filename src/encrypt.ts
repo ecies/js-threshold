@@ -135,8 +135,12 @@ export function encryptWith(
       throw new ThresholdError("InvalidArgument", `threshold ${threshold} of ${n}`);
     }
     const curve = suite.ellipticCurve;
+    // canonicalPublicKey reads an x25519 or ed25519 key to check it, then again to copy it.
+    // Another thread can write to a SharedArrayBuffer between the two, so each key is copied
+    // when it's checked, and only the copy is read.
     const keys = items.map((recipient, i) => {
-      const key = canonicalPublicKey(curve, checkBytes(recipient, `recipient ${i}`));
+      const copy = new Uint8Array(checkBytes(recipient, `recipient ${i}`));
+      const key = canonicalPublicKey(curve, copy);
       if (key === undefined) {
         throw new ThresholdError(
           "InvalidArgument",

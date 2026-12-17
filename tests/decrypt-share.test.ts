@@ -3,10 +3,11 @@ import { secp256k1 } from "@noble/curves/secp256k1";
 import { split } from "shamir-secret-sharing";
 import { describe, expect, it } from "vitest";
 
-import { decryptShare, encrypt } from "../src";
+import { decryptShare, encrypt, ThresholdError } from "../src";
 import type { Suite } from "../src/suites";
 import { codeOf } from "./helpers/errors";
 import { type KeyPair, keyPair, keyPairs } from "./helpers/keys";
+import { outcomesWhileFlipping } from "./helpers/race";
 import {
   build,
   decryptShareBySpec,
@@ -18,6 +19,12 @@ import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
 const PLAINTEXT = new TextEncoder().encode("secret");
 const fromHex = (hex: string) => Uint8Array.from(Buffer.from(hex, "hex"));
+
+// es2021's lib doesn't type resizable buffers
+const ResizableBuffer = ArrayBuffer as unknown as new (
+  byteLength: number,
+  options: { maxByteLength: number }
+) => ArrayBuffer & { resize(byteLength: number): void };
 
 function suiteWithId(id: number): Suite {
   const suite = SPEC_SUITES.find((s) => s.id === id);
@@ -146,6 +153,111 @@ describe("decryptShare", () => {
     decryptShare(sk, envelope);
     expect(sk).toEqual(before);
   });
+
+  // What decryptShare does, and how many arrays holding exactly `sk`'s bytes it zeroes with
+  // fill(0)
+  function keyCopiesZeroed(sk: Uint8Array, envelope: Uint8Array) {
+    let zeroed = 0;
+    const fill = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (
+      this: Uint8Array,
+      ...args: Parameters<typeof fill>
+    ) {
+      if (
+        args.length === 1 &&
+        args[0] === 0 &&
+        this.length === sk.length &&
+        this.every((byte, i) => byte === sk[i])
+      ) {
+        zeroed++;
+      }
+      return fill.apply(this, args);
+    };
+    let outcome: string;
+    try {
+      decryptShare(sk, envelope);
+      outcome = "share";
+    } catch (e) {
+      outcome = e instanceof ThresholdError ? e.code : `threw ${e}`;
+    } finally {
+      Uint8Array.prototype.fill = fill;
+    }
+    return { outcome, "copies of the key zeroed": zeroed };
+  }
+
+  // It copies the secret key when it checks it, and the copy is as secret as the key.
+  it("zeroes its copy of the secret key, whether it gives the share or not", async () => {
+    const { holders, envelope } = envelopeFor(X25519);
+    const sk = holders[1].secretKey;
+    // wrapped share 1's last byte, the end of its tag
+    const p = 36 + 64 * 3;
+    const altered = flipped(envelope, p + 2 * X25519.wrappedLength - 1);
+
+    expect({
+      "gives the share": keyCopiesZeroed(sk, envelope),
+      "a key with no entry": keyCopiesZeroed(keyPair("x25519").secretKey, envelope),
+      "an altered wrapped share": keyCopiesZeroed(sk, altered),
+      "a key of 31 bytes": keyCopiesZeroed(sk.subarray(0, 31), envelope),
+    }).toEqual({
+      // Two where it unwraps: unwrapShare zeroes the copy it gives eciesjs, too.
+      "gives the share": { outcome: "share", "copies of the key zeroed": 2 },
+      "a key with no entry": { outcome: "NotARecipient", "copies of the key zeroed": 1 },
+      "an altered wrapped share": {
+        outcome: "ShareDecryptionFailed",
+        "copies of the key zeroed": 2,
+      },
+      "a key of 31 bytes": { outcome: "InvalidArgument", "copies of the key zeroed": 1 },
+    });
+  });
+
+  // The secret key's byte check reads its constructor, which can run the caller's code after
+  // the envelope passed its own check.
+  it("gives the share from an envelope whose buffer shrinks during the secret key's check", async () => {
+    const { holders, envelope } = envelopeFor(X25519);
+    const { length } = envelope;
+    const buffer = new ResizableBuffer(length, { maxByteLength: length });
+    const shrinking = new Uint8Array(buffer, 0, length);
+    shrinking.set(envelope);
+    const secretKey = Object.setPrototypeOf(Uint8Array.from(holders[1].secretKey), {
+      get constructor() {
+        buffer.resize(0);
+        return Uint8Array;
+      },
+    });
+
+    expect(decryptShare(secretKey, shrinking)).toEqual(
+      decryptShare(holders[1].secretKey, envelope)
+    );
+  });
+
+  // Another thread can write to a secret key in a SharedArrayBuffer at any time. A worker
+  // flips bit 0 of byte 1 of an x25519 secret key while decryptShare runs, which gives another
+  // valid key. decryptShare must use the key it checked throughout: it gives the share, or
+  // finds no entry for the other key.
+  it(
+    "uses the secret key it checked, while another thread writes to it",
+    async () => {
+      const { holders, envelope } = envelopeFor(X25519);
+      const shared = new Uint8Array(new SharedArrayBuffer(32));
+      shared.set(holders[1].secretKey);
+      const outcomes = await outcomesWhileFlipping(
+        shared,
+        1,
+        0x01,
+        () => {
+          decryptShare(shared, envelope);
+          return "share";
+        },
+        ["NotARecipient", "share"]
+      );
+
+      expect(outcomes).toEqual({
+        outcomes: ["NotARecipient", "share"],
+        "under 200 times": [],
+      });
+    },
+    SLOW_TEST_TIMEOUT
+  );
 });
 
 describe("decryptShare rejects an ephemeral key E that SPEC.md rules out, as ShareDecryptionFailed", () => {
