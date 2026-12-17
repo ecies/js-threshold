@@ -7,8 +7,8 @@ import type { Suite } from "./suites";
 
 // SPEC.md, "Key check and content": the content is nonce ‖ tag ‖ ciphertext, under
 // contentKey(dk) with AD = header ‖ aad. Both directions zero the content key. They check the
-// caller's plaintext and aad here, where they're read: encrypt and combine read them only
-// after an await, so a check on entry would let a caller shrink the buffer after it.
+// caller's plaintext and aad here, where they're read: encrypt reads them only after an await,
+// so a check on entry would let a caller shrink the buffer after it.
 
 /** The content that carries `plaintext`. */
 export function sealContent(

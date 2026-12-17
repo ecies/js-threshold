@@ -9,6 +9,7 @@
     "ecies",
     "eciesjs",
     "ephemerals",
+    "fips",
     "libsodium",
     "madd",
     "secp",

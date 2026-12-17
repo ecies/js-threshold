@@ -1,6 +1,5 @@
 import { randomBytes } from "@noble/hashes/utils";
 import { Config } from "eciesjs/config";
-import { split } from "shamir-secret-sharing";
 
 import { itemsOf, optionsOf } from "./arguments";
 import { allDistinct, checkBytes } from "./bytes";
@@ -10,6 +9,7 @@ import { encodeEnvelope } from "./envelope";
 import { ThresholdError } from "./errors";
 import { commitment, fingerprint, keyCheck, wrapAD } from "./hashes";
 import { canonicalPublicKey } from "./keys";
+import { drawShares } from "./shamir";
 import { type Suite, type SuiteConfig, suiteFor } from "./suites";
 import { drawWrap, type WrapDraw, wrapShare } from "./wrap";
 
@@ -59,7 +59,7 @@ const randomDraws: Draw = async (suite, n, threshold) => {
   const shares: Uint8Array[] = [];
   const wraps: WrapDraw[] = [];
   try {
-    shares.push(...(await split(dataKey, n, threshold)));
+    shares.push(...drawShares(dataKey, n, threshold));
     for (let i = 0; i < n; i++) {
       wraps.push(drawWrap(suite));
     }

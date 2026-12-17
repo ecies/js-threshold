@@ -254,23 +254,35 @@ describe("combine", () => {
   });
 
   // A Buffer's slice() is a view, not a copy, and a small Buffer is a view into a shared pool.
+  // combine reads each share at step 2, after it parses the envelope at step 1, so a getter
+  // there runs the caller's code during the call.
   it("opens the envelope it was called with when its Buffer is overwritten during the call", async () => {
     const { envelope, shares } = await opened();
     const bytes = Buffer.from(envelope);
-    const opening = combine(bytes, shares);
-    bytes.fill(0);
-    expect(await opening).toEqual(PLAINTEXT);
+    const input = [shares[0]];
+    Object.defineProperty(input, 1, {
+      get: () => {
+        bytes.fill(0);
+        return shares[1];
+      },
+      enumerable: true,
+    });
+    expect(await combine(bytes, input)).toEqual(PLAINTEXT);
   });
 
-  // It reads the share past the K-th after an await, when it checks that share against the
-  // polynomial of the first K.
-  it("opens with the shares it was called with when they're overwritten during the call", async () => {
+  // It zeroes its copies of the shares, whether it opens the envelope or not.
+  it("leaves the shares it was given as they were, whether it opens the envelope or not", async () => {
     const { envelope, shares } = await opened(3, 2);
-    const opening = combine(envelope, shares);
-    for (const share of shares) {
-      share.fill(0);
-    }
-    expect(await opening).toEqual(PLAINTEXT);
+    const before = shares.map((share) => Uint8Array.from(share));
+    const rejected = await codeOf(() => combine(envelope, shares, { aad: PLAINTEXT }));
+    const afterRejecting = shares.map((share) => Uint8Array.from(share));
+    const opening = await combine(envelope, shares).catch((e: unknown) => e);
+    expect({ rejected, afterRejecting, opening, afterOpening: shares }).toEqual({
+      rejected: "DecryptionFailed",
+      afterRejecting: before,
+      opening: PLAINTEXT,
+      afterOpening: before,
+    });
   });
 
   // No envelope has more than 255 recipients, and no two shares may name the same one, so more
@@ -316,8 +328,6 @@ describe("combine", () => {
     expect(await combine(envelope, input)).toEqual(PLAINTEXT);
   });
 
-  // map and filter build an Array subclass's results in that subclass, and
-  // shamir-secret-sharing refuses an array whose constructor isn't Array
   it("opens shares given as an Array subclass", async () => {
     class Shares extends Array<Uint8Array> {}
     const { envelope, shares } = await opened();

@@ -1,5 +1,4 @@
 import { equalBytes } from "@noble/ciphers/utils";
-import { combine as interpolate } from "shamir-secret-sharing";
 
 import { itemsOf, optionsOf } from "./arguments";
 import { checkBytes, readableView } from "./bytes";
@@ -8,6 +7,7 @@ import { openContent } from "./content";
 import { parseEnvelope } from "./envelope";
 import { type ErrorCode, ThresholdError } from "./errors";
 import { commitment, envelopeId, keyCheck } from "./hashes";
+import { interpolate } from "./shamir";
 import { decodeShare, xCoordinate } from "./share";
 
 export interface CombineOptions {
@@ -27,8 +27,9 @@ export async function combine(
   // SPEC.md's combine takes the aad as an argument, so it's read before step 1. Its bytes are
   // checked at step 12, where they're used.
   const aad = optionsOf(options, "options").aad ?? new Uint8Array();
-  // It reads the key check, the header and the content after an await, when the caller may
-  // have changed their buffer, so it parses a copy.
+  // It reads the key check, the header and the content at steps 10 and 12. Before then, a
+  // getter in shares can change the envelope at step 2, and another thread can write to a
+  // SharedArrayBuffer at any time, so it parses a copy.
   const parsed = parseEnvelope(new Uint8Array(checkBytes(envelope, "envelope")));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
@@ -85,12 +86,11 @@ export async function combine(
     );
   }
 
-  // copies, since each share is a view of the caller's bytes, which they can change during
-  // the awaits below, and these get zeroed
+  // copies, since these get zeroed and the caller's shares stay as they were
   const copies = fields.map((f) => Uint8Array.from(f.share));
   let dataKey: Uint8Array | undefined;
   try {
-    dataKey = await interpolate(copies.slice(0, k));
+    dataKey = interpolate(copies.slice(0, k));
     if (!equalBytes(keyCheck(dataKey), parsed.keyCheck)) {
       throw new ThresholdError(
         "InconsistentShares",
@@ -101,7 +101,7 @@ export async function combine(
     // same data key. Both polynomials pass through the first K − 1 shares, so they are the
     // same polynomial if they also agree at x = 0.
     for (const extra of copies.slice(k)) {
-      const swapped = await interpolate([...copies.slice(0, k - 1), extra]);
+      const swapped = interpolate([...copies.slice(0, k - 1), extra]);
       const onPolynomial = equalBytes(swapped, dataKey);
       swapped.fill(0);
       if (!onPolynomial) {
