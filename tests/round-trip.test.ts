@@ -19,22 +19,22 @@ const subsets = (n: number) =>
 describe("encrypt, decryptShare and combine", () => {
   it("open a 2-of-3 envelope with any two holders' shares", async () => {
     const holders = keyPairs("secp256k1", 3);
-    const envelope = await encrypt(
+    const envelope = encrypt(
       holders.map((h) => h.publicKey),
       2,
       PLAINTEXT
     );
     const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
 
-    expect(await combine(envelope, [shares[0], shares[1]])).toEqual(PLAINTEXT);
-    expect(await combine(envelope, [shares[2], shares[0]])).toEqual(PLAINTEXT);
+    expect(combine(envelope, [shares[0], shares[1]])).toEqual(PLAINTEXT);
+    expect(combine(envelope, [shares[2], shares[0]])).toEqual(PLAINTEXT);
   });
 
   for (let n = 2; n <= 5; n++) {
     for (let k = 2; k <= n; k++) {
       it(`${k}-of-${n}: every set of K or more shares opens it, in either order, and fewer fail`, async () => {
         const holders = keyPairs("x25519", n);
-        const envelope = await encrypt(
+        const envelope = encrypt(
           holders.map((h) => h.publicKey),
           k,
           PLAINTEXT,
@@ -46,7 +46,7 @@ describe("encrypt, decryptShare and combine", () => {
           const picked = subset.map((i) => shares[i]);
           for (const input of [picked, [...picked].reverse()]) {
             if (subset.length >= k) {
-              expect(await combine(envelope, input)).toEqual(PLAINTEXT);
+              expect(combine(envelope, input)).toEqual(PLAINTEXT);
             } else {
               const code = await codeOf(() => combine(envelope, input));
               expect({ subset, code }).toEqual({ subset, code: "NotEnoughShares" });
@@ -60,7 +60,7 @@ describe("encrypt, decryptShare and combine", () => {
   for (const suite of SPEC_SUITES) {
     it(`open an envelope on suite ${hex(suite.id)}`, async () => {
       const holders = keyPairs(suite.ellipticCurve, 3);
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map((h) => h.publicKey),
         2,
         PLAINTEXT,
@@ -69,7 +69,7 @@ describe("encrypt, decryptShare and combine", () => {
       const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
 
       expect(hex(envelope[1])).toBe(hex(suite.id));
-      expect(await combine(envelope, [shares[1], shares[2]])).toEqual(PLAINTEXT);
+      expect(combine(envelope, [shares[1], shares[2]])).toEqual(PLAINTEXT);
     });
   }
 
@@ -94,7 +94,7 @@ describe("encrypt, decryptShare and combine", () => {
       const curve =
         config && "ellipticCurve" in config ? config.ellipticCurve : "secp256k1";
       const recipients = keyPairs(curve, 2).map((h) => h.publicKey);
-      const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+      const envelope = encrypt(recipients, 2, PLAINTEXT, { config });
       expect({ config, id: hex(envelope[1]) }).toEqual({ config, id: hex(id) });
     }
   });
@@ -102,7 +102,7 @@ describe("encrypt, decryptShare and combine", () => {
   it("treat a Config field set to undefined as missing", async () => {
     const recipients = keyPairs("x25519", 2).map((h) => h.publicKey);
     const config = { ellipticCurve: "x25519", symmetricNonceLength: undefined } as const;
-    const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+    const envelope = encrypt(recipients, 2, PLAINTEXT, { config });
     expect(hex(envelope[1])).toBe(hex(0x11));
   });
 
@@ -116,14 +116,14 @@ describe("encrypt, decryptShare and combine", () => {
     });
     try {
       const holders = keyPairs("secp256k1", 2);
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map((h) => h.publicKey),
         2,
         PLAINTEXT
       );
       expect(hex(envelope[1])).toBe(hex(0x01));
       const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
-      expect(await combine(envelope, shares)).toEqual(PLAINTEXT);
+      expect(combine(envelope, shares)).toEqual(PLAINTEXT);
     } finally {
       Object.assign(ECIES_CONFIG, saved);
     }
@@ -137,7 +137,7 @@ describe("encrypt, decryptShare and combine", () => {
     };
     const holders = keyPairs("secp256k1", 3);
     const aad = Buffer.from("prod/app.env");
-    const envelope = await encrypt(
+    const envelope = encrypt(
       holders.map((h) => view(h.publicKey)),
       2,
       view(PLAINTEXT),
@@ -146,7 +146,7 @@ describe("encrypt, decryptShare and combine", () => {
     const shares = holders.map((h) => decryptShare(view(h.secretKey), view(envelope)));
 
     const input = [view(shares[0]), view(shares[2])];
-    expect(await combine(view(envelope), input, { aad })).toEqual(PLAINTEXT);
+    expect(combine(view(envelope), input, { aad })).toEqual(PLAINTEXT);
   });
 
   it("take a plaintext, aad, envelope and shares from a Uint8Array subclass, another realm, or a SharedArrayBuffer", async () => {
@@ -167,14 +167,14 @@ describe("encrypt, decryptShare and combine", () => {
 
     const opened: Record<string, Uint8Array> = {};
     for (const [kind, make] of Object.entries(kinds)) {
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map((h) => h.publicKey),
         2,
         make(PLAINTEXT),
         { aad: make(aad), config }
       );
       const shares = holders.map((h) => decryptShare(h.secretKey, make(envelope)));
-      opened[kind] = await combine(make(envelope), shares.map(make), { aad: make(aad) });
+      opened[kind] = combine(make(envelope), shares.map(make), { aad: make(aad) });
     }
     expect(opened).toEqual({
       "a subclass": PLAINTEXT,
@@ -193,12 +193,14 @@ describe("encrypt, decryptShare and combine", () => {
       ),
       "a plain Uint8Array": runInNewContext("(source) => Uint8Array.from(source)"),
     };
-    const outcomeOf = (call: () => Promise<unknown>) =>
-      call().then(
-        () => "resolved",
-        (e: unknown) =>
-          e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`
-      );
+    const outcomeOf = (call: () => unknown) => {
+      try {
+        call();
+        return "returned";
+      } catch (e) {
+        return e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`;
+      }
+    };
     const aad = new TextEncoder().encode("prod/app.env");
 
     const outcomes: Record<string, Record<string, string>> = {};
@@ -206,19 +208,19 @@ describe("encrypt, decryptShare and combine", () => {
       const config = { ellipticCurve };
       const holders = keyPairs(ellipticCurve, 2);
       const recipients = holders.map((h) => h.publicKey);
-      const envelope = await encrypt(recipients, 2, PLAINTEXT, { aad, config });
+      const envelope = encrypt(recipients, 2, PLAINTEXT, { aad, config });
       const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
       for (const [kind, from] of Object.entries(kinds)) {
-        const calls: Record<string, () => Promise<unknown>> = {
+        const calls: Record<string, () => unknown> = {
           "encrypt, a recipient": () =>
             encrypt([from(recipients[0]), recipients[1]], 2, PLAINTEXT, { aad, config }),
           "encrypt, plaintext": () =>
             encrypt(recipients, 2, from(PLAINTEXT), { aad, config }),
           "encrypt, aad": () =>
             encrypt(recipients, 2, PLAINTEXT, { aad: from(aad), config }),
-          "decryptShare, secretKey": async () =>
+          "decryptShare, secretKey": () =>
             decryptShare(from(holders[0].secretKey), envelope),
-          "decryptShare, envelope": async () =>
+          "decryptShare, envelope": () =>
             decryptShare(holders[0].secretKey, from(envelope)),
           "combine, envelope": () => combine(from(envelope), shares, { aad }),
           "combine, a share": () =>
@@ -227,7 +229,7 @@ describe("encrypt, decryptShare and combine", () => {
         };
         const results: Record<string, string> = {};
         for (const [call, run] of Object.entries(calls)) {
-          results[call] = await outcomeOf(run);
+          results[call] = outcomeOf(run);
         }
         outcomes[`${ellipticCurve}, ${kind}`] = results;
       }
@@ -246,7 +248,7 @@ describe("encrypt, decryptShare and combine", () => {
       "combine, aad": `InvalidArgument: aad ${rule}`,
     };
     const taken = Object.fromEntries(
-      Object.keys(refused).map((call) => [call, "resolved"])
+      Object.keys(refused).map((call) => [call, "returned"])
     );
     expect(outcomes).toEqual({
       "secp256k1, a subclass": refused,
@@ -264,7 +266,7 @@ describe("encrypt, decryptShare and combine", () => {
   it("refuse another realm's array, Uint8Array or ArrayBuffer, and a SharedArrayBuffer, as options or config", async () => {
     const holders = keyPairs("secp256k1", 2);
     const recipients = holders.map((h) => h.publicKey);
-    const envelope = await encrypt(recipients, 2, PLAINTEXT);
+    const envelope = encrypt(recipients, 2, PLAINTEXT);
     const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
     const aad = new TextEncoder().encode("prod/app.env");
     const values: Record<string, unknown> = {
@@ -277,22 +279,25 @@ describe("encrypt, decryptShare and combine", () => {
       )(aad),
       "a SharedArrayBuffer": new SharedArrayBuffer(aad.length),
     };
-    const outcomeOf = (promise: Promise<unknown>) =>
-      promise.then(
-        () => "resolved",
-        (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
-      );
+    const outcomeOf = (call: () => unknown) => {
+      try {
+        call();
+        return "returned";
+      } catch (e) {
+        return e instanceof ThresholdError ? e.code : `threw ${e}`;
+      }
+    };
 
     const outcomes: Record<string, Record<string, string>> = {};
     for (const [name, value] of Object.entries(values)) {
       outcomes[name] = {
-        "encrypt's options": await outcomeOf(
+        "encrypt's options": outcomeOf(() =>
           encrypt(recipients, 2, PLAINTEXT, value as never)
         ),
-        "encrypt's config": await outcomeOf(
+        "encrypt's config": outcomeOf(() =>
           encrypt(recipients, 2, PLAINTEXT, { config: value as never })
         ),
-        "combine's options": await outcomeOf(combine(envelope, shares, value as never)),
+        "combine's options": outcomeOf(() => combine(envelope, shares, value as never)),
       };
     }
 
@@ -317,7 +322,7 @@ describe("encrypt, decryptShare and combine", () => {
     const holders = keyPairs("ed25519", 2);
     const recipients = fromRealm(holders.map((h) => h.publicKey));
     const config = { ellipticCurve: "ed25519" } as const;
-    const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+    const envelope = encrypt(recipients, 2, PLAINTEXT, { config });
     const shares = fromRealm(holders.map((h) => decryptShare(h.secretKey, envelope)));
 
     expect({
@@ -325,7 +330,7 @@ describe("encrypt, decryptShare and combine", () => {
         (items) =>
           Array.isArray(items) && Object.getPrototypeOf(items) !== Array.prototype
       ),
-      opened: await combine(envelope, shares),
+      opened: combine(envelope, shares),
     }).toEqual({ "arrays from another realm": [true, true], opened: PLAINTEXT });
   });
 
@@ -334,13 +339,13 @@ describe("encrypt, decryptShare and combine", () => {
     const recipients = holders.map((h) => h.publicKey);
     const plaintext = Uint8Array.from(PLAINTEXT);
     const config = { ellipticCurve: "ed25519" } as const;
-    const envelope = await encrypt(recipients, 2, plaintext, { config });
+    const envelope = encrypt(recipients, 2, plaintext, { config });
     const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
     const before = structuredClone({ recipients, plaintext, envelope, shares });
 
-    await encrypt(recipients, 2, plaintext, { config });
-    await combine(envelope, shares);
-    await combine(envelope, [shares[0], shares[0]]).catch(() => undefined);
+    encrypt(recipients, 2, plaintext, { config });
+    combine(envelope, shares);
+    expect(() => combine(envelope, [shares[0], shares[0]])).toThrow(ThresholdError);
 
     expect({ recipients, plaintext, envelope, shares }).toEqual(before);
   });
@@ -348,7 +353,7 @@ describe("encrypt, decryptShare and combine", () => {
   it("make SPEC.md's sizes: 2-of-3 on suite 0x01 has 650 bytes of overhead", async () => {
     const holders = keyPairs("secp256k1", 3);
     for (const plaintext of [new Uint8Array(0), PLAINTEXT]) {
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map((h) => h.publicKey),
         2,
         plaintext
@@ -356,7 +361,7 @@ describe("encrypt, decryptShare and combine", () => {
       expect(envelope.length).toBe(650 + plaintext.length);
       const shares = holders.map((h) => decryptShare(h.secretKey, envelope));
       expect(shares.map((s) => s.length)).toEqual([67, 67, 67]);
-      expect(await combine(envelope, shares)).toEqual(plaintext);
+      expect(combine(envelope, shares)).toEqual(plaintext);
     }
   });
 });

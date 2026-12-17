@@ -41,8 +41,8 @@ describe.each(vectors.envelopes)("$name", (v) => {
     "encryptWith builds the envelope from the vector's draws, byte for byte",
     async () => {
       const asked: unknown[] = [];
-      const envelope = await encryptWith(
-        async (s, n, threshold) => {
+      const envelope = encryptWith(
+        (s, n, threshold) => {
           asked.push(s.id, n, threshold);
           const draws: Draws = {
             dataKey: bytes(v.dataKey),
@@ -83,10 +83,10 @@ describe.each(vectors.envelopes)("$name", (v) => {
       const shares = v.decryptedShares.map(bytes);
       const envelope = bytes(v.envelope);
       const { aad } = options;
-      expect(await combine(envelope, shares.slice(0, v.threshold), { aad })).toEqual(
+      expect(combine(envelope, shares.slice(0, v.threshold), { aad })).toEqual(
         bytes(v.plaintext)
       );
-      expect(await combine(envelope, [...shares].reverse(), { aad })).toEqual(
+      expect(combine(envelope, [...shares].reverse(), { aad })).toEqual(
         bytes(v.plaintext)
       );
     },

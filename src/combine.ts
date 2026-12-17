@@ -19,17 +19,20 @@ export interface CombineOptions {
  * Opens an envelope with K or more shares from `decryptShare`, in any order. It fails as a
  * whole if any share fails, and a share error names every failing position in `shares`.
  */
-export async function combine(
+export function combine(
   envelope: Uint8Array,
   shares: readonly Uint8Array[],
   options?: CombineOptions
-): Promise<Uint8Array> {
-  // SPEC.md's combine takes the aad as an argument, so it's read before step 1. Its bytes are
-  // checked at step 12, where they're used.
-  const aad = optionsOf(options, "options").aad ?? new Uint8Array();
-  // It reads the key check, the header and the content at steps 10 and 12. Before then, a
-  // getter in shares can change the envelope at step 2, and another thread can write to a
-  // SharedArrayBuffer at any time, so it parses a copy.
+): Uint8Array {
+  // The caller's code can run until step 2 ends: a getter in shares, or one the byte check
+  // reads, such as a constructor getter in a share's prototype chain. That code could change,
+  // detach or shrink a buffer checked before it, and another thread can write to a
+  // SharedArrayBuffer at any time. So step 1 checks the aad and the envelope and copies them,
+  // and every later step reads only the copies. SPEC.md's combine takes the aad as an
+  // argument, so it's checked before the envelope.
+  const aad = new Uint8Array(
+    checkBytes(optionsOf(options, "options").aad ?? new Uint8Array(), "aad")
+  );
   const parsed = parseEnvelope(new Uint8Array(checkBytes(envelope, "envelope")));
   const n = parsed.recipients.length;
   const k = parsed.threshold;
@@ -132,6 +135,18 @@ export async function combine(
       copy.fill(0);
     }
   }
+}
+
+/**
+ * `combine`, with the plaintext as a promise, which a failure rejects. It runs all of
+ * `combine` before it returns, so the event loop runs nothing else in the meantime.
+ */
+export async function combineAsync(
+  envelope: Uint8Array,
+  shares: readonly Uint8Array[],
+  options?: CombineOptions
+): Promise<Uint8Array> {
+  return combine(envelope, shares, options);
 }
 
 function rejectAt(code: ErrorCode, failing: readonly boolean[], what: string): void {

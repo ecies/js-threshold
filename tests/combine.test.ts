@@ -20,9 +20,9 @@ import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 const PLAINTEXT = new TextEncoder().encode("secret");
 const SUITE = SPEC_SUITES[0]; // 0x01: secp256k1, AES-256-GCM, W = 130
 
-async function opened(n = 3, k = 2, aad?: Uint8Array) {
+function opened(n = 3, k = 2, aad?: Uint8Array) {
   const holders = keyPairs("secp256k1", n);
-  const envelope = await encrypt(
+  const envelope = encrypt(
     holders.map((h) => h.publicKey),
     k,
     PLAINTEXT,
@@ -50,9 +50,18 @@ async function positionsOf(f: () => unknown) {
   return { code: e.code, positions: e.positions };
 }
 
+// what `f` returns, or what it throws, so that a test fails on its assertion either way
+function returnedOrThrown(f: () => unknown): unknown {
+  try {
+    return f();
+  } catch (e) {
+    return e;
+  }
+}
+
 describe("combine rejects shares, naming every failing position", () => {
   it("InvalidArgument: not a Uint8Array that can be read in full", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1, s2] = shares;
     const detached = Uint8Array.from(s2);
     (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
@@ -74,7 +83,7 @@ describe("combine rejects shares, naming every failing position", () => {
   // A caller that sets shares[i] for each holder who answers leaves a hole for each who
   // doesn't. The garbled share would fail at step 5, if the holes didn't fail first.
   it("InvalidArgument: a hole, as for undefined", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [, s1, s2] = shares;
     const input: Uint8Array[] = [];
     input[1] = s1;
@@ -88,7 +97,7 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("MalformedShare: not 67 bytes with version 1", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1, s2] = shares;
     const input = [
       s0,
@@ -105,8 +114,8 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("WrongEnvelope: from another envelope", async () => {
-    const { envelope, shares } = await opened();
-    const other = await opened();
+    const { envelope, shares } = opened();
+    const other = opened();
     const input = [shares[0], other.shares[1], shares[2], other.shares[0]];
     expect(await positionsOf(() => combine(envelope, input))).toEqual({
       code: "WrongEnvelope",
@@ -115,7 +124,7 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("MalformedShare: an index of N or more, or x-coordinate 0", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1, s2] = shares;
     const input = [withByte(s0, 33, 3), s1, withByte(s2, 66, 0), withByte(s1, 33, 255)];
     expect(await positionsOf(() => combine(envelope, input))).toEqual({
@@ -125,7 +134,7 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("CommitmentMismatch: not the share its index names", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1, s2] = shares;
     const input = [garbled(s0), s1, garbled(s2)];
     expect(await positionsOf(() => combine(envelope, input))).toEqual({
@@ -135,7 +144,7 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("CommitmentMismatch, not DuplicateShare, for a forged share that claims an honest holder's index", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1] = shares;
     expect(await positionsOf(() => combine(envelope, [garbled(s1, 0), s0, s1]))).toEqual({
       code: "CommitmentMismatch",
@@ -144,7 +153,7 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("DuplicateShare: the positions that repeat an earlier share's index", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1] = shares;
     expect(await positionsOf(() => combine(envelope, [s0, s1, s0]))).toEqual({
       code: "DuplicateShare",
@@ -157,25 +166,25 @@ describe("combine rejects shares, naming every failing position", () => {
   });
 
   it("opens with the others once the named shares are dropped", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const input = [garbled(shares[0]), shares[1], shares[2]];
     const { positions = [] } = await thresholdErrorOf(() => combine(envelope, input));
 
     const rest = input.filter((_, p) => !positions.includes(p));
-    expect(await combine(envelope, rest)).toEqual(PLAINTEXT);
+    expect(combine(envelope, rest)).toEqual(PLAINTEXT);
   });
 });
 
 describe("combine", () => {
   it("rejects no shares as NotEnoughShares", async () => {
-    const { envelope } = await opened();
+    const { envelope } = opened();
     expect(await codeOf(() => combine(envelope, []))).toBe("NotEnoughShares");
   });
 
   it("runs SPEC.md's share checks in order", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const [s0, s1] = shares;
-    const other = (await opened()).shares[0];
+    const other = opened().shares[0];
     const badIndex = withByte(s0, 33, 9);
     const notBytes = "prod/app.env" as unknown as Uint8Array;
     const cases: [Uint8Array[], ErrorCode][] = [
@@ -190,7 +199,7 @@ describe("combine", () => {
     }
 
     // duplicates before the count: 2 shares of a 3-of-3 envelope are too few as well
-    const threeOfThree = await opened(3, 3);
+    const threeOfThree = opened(3, 3);
     const [t0] = threeOfThree.shares;
     expect(await positionsOf(() => combine(threeOfThree.envelope, [t0, t0]))).toEqual({
       code: "DuplicateShare",
@@ -199,7 +208,7 @@ describe("combine", () => {
   });
 
   it("checks the envelope at step 1, before the shares", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const malformed = [shares[0].subarray(1)];
     const notBytes = "prod/app.env" as unknown as Uint8Array;
     expect({
@@ -221,7 +230,7 @@ describe("combine", () => {
 
   // SPEC.md's combine takes the aad as an argument, which the options carry
   it("reads and checks its options before the envelope", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const tooShort = envelope.subarray(0, 40);
     const notBytes = "prod/app.env" as unknown as Uint8Array;
     const notOptions = "prod/app.env" as unknown as CombineOptions;
@@ -233,32 +242,42 @@ describe("combine", () => {
     expect(await codeOf(() => combine(tooShort, shares, notOptions))).toBe(
       "InvalidArgument"
     );
-    await expect(combine(tooShort, shares, throwing)).rejects.toThrow("no aad");
+    expect(() => combine(tooShort, shares, throwing)).toThrow("no aad");
     // before the envelope's byte check too, which would fail with InvalidArgument
-    await expect(combine(notBytes, shares, throwing)).rejects.toThrow("no aad");
+    expect(() => combine(notBytes, shares, throwing)).toThrow("no aad");
   });
 
-  it("checks the aad at step 12, after the envelope and the shares", async () => {
-    const { envelope, shares } = await opened();
+  it("checks the aad at step 1, before the envelope and the shares", async () => {
+    const { envelope, shares } = opened();
     const notBytes = "prod/app.env" as unknown as Uint8Array;
-    const cases: [Uint8Array, Uint8Array[], ErrorCode][] = [
-      [envelope.subarray(0, 40), shares.slice(0, 2), "MalformedEnvelope"],
-      [envelope, [shares[0]], "NotEnoughShares"],
-      [envelope, [shares[0], shares[1].subarray(1)], "MalformedShare"],
-      [envelope, shares.slice(0, 2), "InvalidArgument"],
-    ];
-    const codes: ErrorCode[] = [];
-    for (const [input, given] of cases) {
-      codes.push(await codeOf(() => combine(input, given, { aad: notBytes })));
+    const cases: Record<string, [Uint8Array, Uint8Array[]]> = {
+      "an envelope that isn't bytes": [notBytes, shares.slice(0, 2)],
+      "an envelope too short": [envelope.subarray(0, 40), shares.slice(0, 2)],
+      "a share that isn't bytes": [envelope, [shares[0], notBytes]],
+      "a share too short": [envelope, [shares[0], shares[1].subarray(1)]],
+      "one share": [envelope, [shares[0]]],
+      "two valid shares": [envelope, shares.slice(0, 2)],
+    };
+    const errors: Record<string, [ErrorCode, string]> = {};
+    for (const [name, [input, given]] of Object.entries(cases)) {
+      const e = await thresholdErrorOf(() => combine(input, given, { aad: notBytes }));
+      errors[name] = [e.code, e.message];
     }
-    expect(codes).toEqual(cases.map(([, , code]) => code));
+    expect(errors).toEqual(
+      Object.fromEntries(
+        Object.keys(cases).map((name) => [
+          name,
+          ["InvalidArgument", "aad must be a Uint8Array"],
+        ])
+      )
+    );
   });
 
   // A Buffer's slice() is a view, not a copy, and a small Buffer is a view into a shared pool.
   // combine reads each share at step 2, after it parses the envelope at step 1, so a getter
   // there runs the caller's code during the call.
   it("opens the envelope it was called with when its Buffer is overwritten during the call", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const bytes = Buffer.from(envelope);
     const input = [shares[0]];
     Object.defineProperty(input, 1, {
@@ -268,16 +287,16 @@ describe("combine", () => {
       },
       enumerable: true,
     });
-    expect(await combine(bytes, input)).toEqual(PLAINTEXT);
+    expect(combine(bytes, input)).toEqual(PLAINTEXT);
   });
 
   // It zeroes its copies of the shares, whether it opens the envelope or not.
   it("leaves the shares it was given as they were, whether it opens the envelope or not", async () => {
-    const { envelope, shares } = await opened(3, 2);
+    const { envelope, shares } = opened(3, 2);
     const before = shares.map((share) => Uint8Array.from(share));
     const rejected = await codeOf(() => combine(envelope, shares, { aad: PLAINTEXT }));
     const afterRejecting = shares.map((share) => Uint8Array.from(share));
-    const opening = await combine(envelope, shares).catch((e: unknown) => e);
+    const opening = returnedOrThrown(() => combine(envelope, shares));
     expect({ rejected, afterRejecting, opening, afterOpening: shares }).toEqual({
       rejected: "DecryptionFailed",
       afterRejecting: before,
@@ -289,7 +308,7 @@ describe("combine", () => {
   // No envelope has more than 255 recipients, and no two shares may name the same one, so more
   // shares can't open it. A sparse array can be far longer than the shares in it.
   it("rejects more than 255 shares as InvalidArgument, before it reads any", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     let reads = 0;
     const counted = (length: number) => {
       const out: Uint8Array[] = [];
@@ -321,24 +340,24 @@ describe("combine", () => {
   // An element can be a getter that returns another value at each read. The second value
   // here passes the shape check, then fails in noble if it's ever hashed.
   it("reads each share once", async () => {
-    const { envelope, shares } = await opened();
+    const { envelope, shares } = opened();
     const reads = [shares[1], Uint16Array.from(shares[1]) as unknown as Uint8Array];
     const input = [shares[0]];
     Object.defineProperty(input, 1, { get: () => reads.shift(), enumerable: true });
 
-    expect(await combine(envelope, input)).toEqual(PLAINTEXT);
+    expect(combine(envelope, input)).toEqual(PLAINTEXT);
   });
 
   it("opens shares given as an Array subclass", async () => {
     class Shares extends Array<Uint8Array> {}
-    const { envelope, shares } = await opened();
-    expect(await combine(envelope, Shares.from(shares.slice(0, 2)))).toEqual(PLAINTEXT);
+    const { envelope, shares } = opened();
+    expect(combine(envelope, Shares.from(shares.slice(0, 2)))).toEqual(PLAINTEXT);
   });
 
   it("rejects the wrong aad as DecryptionFailed", async () => {
     const aad = new TextEncoder().encode("prod/app.env");
-    const withAad = await opened(3, 2, aad);
-    const without = await opened();
+    const withAad = opened(3, 2, aad);
+    const without = opened();
     const cases = [
       [withAad, new TextEncoder().encode("prod/app.env2")],
       [withAad, undefined],
@@ -351,13 +370,13 @@ describe("combine", () => {
       );
     }
     const { envelope, shares } = withAad;
-    expect(await combine(envelope, shares.slice(1), { aad })).toEqual(PLAINTEXT);
+    expect(combine(envelope, shares.slice(1), { aad })).toEqual(PLAINTEXT);
   });
 
   it(
     "rejects a bit flipped anywhere in the envelope",
     async () => {
-      const { envelope, shares } = await opened();
+      const { envelope, shares } = opened();
       const p = 36 + 64 * 3;
       // what SPEC.md's parse checks and combine's steps make of each flip
       const expected = (offset: number, flipped: Uint8Array): ErrorCode => {
@@ -426,7 +445,7 @@ describe("combine, on an envelope its encryptor built wrong", () => {
     raw[2][32] = raw[0][32];
     const { envelope, shares } = await builtWith(raw, dataKey);
 
-    expect(await combine(envelope, [shares[0], shares[1]])).toEqual(PLAINTEXT);
+    expect(combine(envelope, [shares[0], shares[1]])).toEqual(PLAINTEXT);
     expect(await codeOf(() => combine(envelope, shares))).toBe("InconsistentShares");
   });
 
@@ -444,7 +463,7 @@ describe("combine, on an envelope its encryptor built wrong", () => {
     const { envelope, shares } = await builtWith(raw, dataKey);
     const [s0, s1, s2] = shares;
 
-    expect(await combine(envelope, [s0, s1])).toEqual(PLAINTEXT);
+    expect(combine(envelope, [s0, s1])).toEqual(PLAINTEXT);
     expect(await codeOf(() => combine(envelope, shares))).toBe("InconsistentShares");
     expect(await codeOf(() => combine(envelope, [s2, s0]))).toBe("InconsistentShares");
   });
@@ -454,7 +473,7 @@ describe("combine, on an envelope its encryptor built wrong", () => {
     raw[3][0] ^= 1;
     const { envelope, shares } = await builtWith(raw, dataKey);
 
-    expect(await combine(envelope, shares.slice(0, 3))).toEqual(PLAINTEXT);
+    expect(combine(envelope, shares.slice(0, 3))).toEqual(PLAINTEXT);
     expect(await codeOf(() => combine(envelope, shares))).toBe("InconsistentShares");
   });
 
@@ -480,7 +499,7 @@ describe("combine zeroes its secrets", () => {
   // What combine does, and the bytes of each Uint8Array it zeroes with fill(0), as they were
   // just before. noble zeroes its hash buffers the same way, so a secret it hashed turns up
   // inside longer arrays: the data key and the content key count only as whole arrays.
-  async function zeroedBy(envelope: Uint8Array, shares: Uint8Array[], aad?: Uint8Array) {
+  function zeroedBy(envelope: Uint8Array, shares: Uint8Array[], aad?: Uint8Array) {
     const zeroed: Uint8Array[] = [];
     const fill = Uint8Array.prototype.fill;
     Uint8Array.prototype.fill = function (
@@ -492,27 +511,27 @@ describe("combine zeroes its secrets", () => {
       }
       return fill.apply(this, args);
     };
-    const outcome = await Promise.resolve()
-      .then(() => combine(envelope, shares, { aad }))
-      .then(
-        () => "opened",
-        (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
-      )
-      .finally(() => {
-        Uint8Array.prototype.fill = fill;
-      });
+    let outcome: string;
+    try {
+      combine(envelope, shares, { aad });
+      outcome = "opened";
+    } catch (e) {
+      outcome = e instanceof ThresholdError ? e.code : `threw ${e}`;
+    } finally {
+      Uint8Array.prototype.fill = fill;
+    }
     return { outcome, zeroed };
   }
 
   // the outcome, how many zeroed arrays are the data key and the content key, and whether a
   // zeroed array ends with each share's Shamir share
-  async function seen(
+  function seen(
     envelope: Uint8Array,
     shares: Uint8Array[],
     dataKey: Uint8Array,
     aad?: Uint8Array
   ) {
-    const { outcome, zeroed } = await zeroedBy(envelope, shares, aad);
+    const { outcome, zeroed } = zeroedBy(envelope, shares, aad);
     const key = contentKey(dataKey);
     return {
       outcome,
@@ -537,23 +556,18 @@ describe("combine zeroes its secrets", () => {
     const [s0, s1] = valid.shares;
 
     expect({
-      "opened, with a share after the first K": await seen(
+      "opened, with a share after the first K": seen(
         valid.envelope,
         valid.shares,
         dataKey
       ),
-      "the wrong aad, at step 12": await seen(
-        valid.envelope,
-        [s0, s1],
-        dataKey,
-        PLAINTEXT
-      ),
-      "the wrong data key, at step 10": await seen(
+      "the wrong aad, at step 12": seen(valid.envelope, [s0, s1], dataKey, PLAINTEXT),
+      "the wrong data key, at step 10": seen(
         wrongKey.envelope,
         wrongKey.shares.slice(0, 2),
         otherKey
       ),
-      "a share off the polynomial, at step 11": await seen(
+      "a share off the polynomial, at step 11": seen(
         wrongShare.envelope,
         wrongShare.shares,
         dataKey

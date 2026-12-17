@@ -69,8 +69,9 @@ function plainView(bytes: Uint8Array): Uint8Array {
  * realm and a plain Uint8Array from another realm. A subclass from another realm fails, since
  * noble would refuse it. Read the bytes through the view, not through `value`: the view is a
  * plain Uint8Array from this realm, so the value's own constructor, Symbol.species and
- * Symbol.iterator don't change what's read. Call it in the same synchronous run as the read:
- * across an await, the caller can detach the buffer or shrink it.
+ * Symbol.iterator don't change what's read. Read the bytes, or copy them, before the caller's
+ * code runs again: a getter among the arguments can detach the buffer or shrink it, and the
+ * view then reads as 0 bytes.
  */
 export function checkBytes(value: unknown, name: string): Uint8Array {
   const problem = unreadable(value);

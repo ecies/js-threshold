@@ -3,9 +3,11 @@ import { describe, expect, it } from "vitest";
 import {
   type CombineOptions,
   combine,
+  combineAsync,
   decryptShare,
   type EncryptOptions,
   encrypt,
+  encryptAsync,
   ThresholdError,
 } from "../src";
 
@@ -58,21 +60,34 @@ const NOT_READABLE_BYTES: Record<string, () => Uint8Array> = {
   },
 };
 
-// the ThresholdError code `promise` rejects with, or what it did instead
-const outcomeOf = (promise: Promise<unknown>): Promise<string> =>
-  promise.then(
-    () => "resolved",
-    (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
-  );
+// the code of the ThresholdError `call` throws, or its promise rejects with; "returned" if it
+// returns or its promise resolves; or what it threw instead
+const outcomeOf = async (call: () => unknown): Promise<string> => {
+  try {
+    await call();
+    return "returned";
+  } catch (e) {
+    return e instanceof ThresholdError ? e.code : `threw ${e}`;
+  }
+};
 
 // each NOT_READABLE_BYTES case's outcome, by name
-const outcomesOf = async (call: (bytes: Uint8Array) => Promise<unknown>) => {
+const outcomesOf = async (call: (bytes: Uint8Array) => unknown) => {
   const outcomes: Record<string, string> = {};
   for (const [name, make] of Object.entries(NOT_READABLE_BYTES)) {
-    outcomes[name] = await outcomeOf(call(make()));
+    outcomes[name] = await outcomeOf(() => call(make()));
   }
   return outcomes;
 };
+// what `call` returns, or its promise resolves to, as text; else as for outcomeOf
+const textOf = async (call: () => Uint8Array | Promise<Uint8Array>): Promise<string> => {
+  try {
+    return new TextDecoder().decode(await call());
+  } catch (e) {
+    return e instanceof ThresholdError ? e.code : `threw ${e}`;
+  }
+};
+
 const ALL_INVALID_ARGUMENT = Object.fromEntries(
   Object.keys(NOT_READABLE_BYTES).map((name) => [name, "InvalidArgument"])
 );
@@ -157,7 +172,7 @@ describe("the package entry", () => {
         const holders = HOLDERS[ellipticCurve];
         const plaintext = new TextEncoder().encode("hello");
         const aad = new TextEncoder().encode("label");
-        const envelope = await encrypt(
+        const envelope = encrypt(
           holders.map(([, pk]) => fromHex(pk)),
           2,
           plaintext,
@@ -165,7 +180,7 @@ describe("the package entry", () => {
         );
         const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
 
-        expect(await combine(envelope, shares, { aad })).toEqual(plaintext);
+        expect(combine(envelope, shares, { aad })).toEqual(plaintext);
       });
     }
   }
@@ -176,7 +191,7 @@ describe("the package entry", () => {
     const outcomes: Record<string, Record<string, string>> = {};
     for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
       const holders = HOLDERS[ellipticCurve];
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map(([, pk]) => fromHex(pk)),
         2,
         utf8("hello"),
@@ -191,8 +206,8 @@ describe("the package entry", () => {
       };
       outcomes[ellipticCurve] = {};
       for (const [name, value] of Object.entries(notBytes)) {
-        outcomes[ellipticCurve][name] = await outcomeOf(
-          (async () => decryptShare(value as Uint8Array, envelope))()
+        outcomes[ellipticCurve][name] = await outcomeOf(() =>
+          decryptShare(value as Uint8Array, envelope)
         );
       }
     }
@@ -214,19 +229,13 @@ describe("the package entry", () => {
     "encrypt, decryptShare and combine read the bytes themselves of a Uint8Array whose own methods give other bytes, on each curve",
     async () => {
       const aad = utf8("prod/app.env");
-      // the text a call's envelope opens to, or the plaintext it opens; else what it threw
-      const textOf = (call: () => Promise<Uint8Array>): Promise<string> =>
-        call().then(
-          (plaintext) => new TextDecoder().decode(plaintext),
-          (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
-        );
 
       const outcomes: Record<string, Record<string, string>> = {};
       for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
         const config = { ellipticCurve };
         const secretKeys = HOLDERS[ellipticCurve].map(([sk]) => fromHex(sk));
         const recipients = HOLDERS[ellipticCurve].map(([, pk]) => fromHex(pk));
-        const envelope = await encrypt(recipients, 2, utf8("hello"), { aad, config });
+        const envelope = encrypt(recipients, 2, utf8("hello"), { aad, config });
         const shares = secretKeys.map((sk) => decryptShare(sk, envelope));
         const opened = (sealed: Uint8Array) =>
           combine(
@@ -236,33 +245,32 @@ describe("the package entry", () => {
           );
 
         for (const [kind, odd] of Object.entries(ODD_BYTES)) {
-          const calls: Record<string, () => Promise<Uint8Array>> = {
-            "encrypt, a recipient": async () =>
+          const calls: Record<string, () => Uint8Array> = {
+            "encrypt, a recipient": () =>
               opened(
-                await encrypt([odd(recipients[0]), recipients[1]], 2, utf8("hello"), {
+                encrypt([odd(recipients[0]), recipients[1]], 2, utf8("hello"), {
                   aad,
                   config,
                 })
               ),
-            "encrypt, plaintext": async () =>
-              opened(await encrypt(recipients, 2, odd(utf8("hello")), { aad, config })),
-            "encrypt, aad": async () =>
-              opened(
-                await encrypt(recipients, 2, utf8("hello"), { aad: odd(aad), config })
-              ),
-            "decryptShare, secretKey": async () =>
+            "encrypt, plaintext": () =>
+              opened(encrypt(recipients, 2, odd(utf8("hello")), { aad, config })),
+            "encrypt, aad": () =>
+              opened(encrypt(recipients, 2, utf8("hello"), { aad: odd(aad), config })),
+            "decryptShare, secretKey": () =>
               combine(envelope, [decryptShare(odd(secretKeys[0]), envelope), shares[1]], {
                 aad,
               }),
-            "decryptShare, envelope": async () =>
+            "decryptShare, envelope": () =>
               combine(envelope, [decryptShare(secretKeys[0], odd(envelope)), shares[1]], {
                 aad,
               }),
-            "combine, envelope": async () => combine(odd(envelope), shares, { aad }),
-            "combine, a share": async () =>
+            "combine, envelope": () => combine(odd(envelope), shares, { aad }),
+            "combine, a share": () =>
               combine(envelope, [shares[0], odd(shares[1])], { aad }),
-            "combine, aad": async () => combine(envelope, shares, { aad: odd(aad) }),
+            "combine, aad": () => combine(envelope, shares, { aad: odd(aad) }),
           };
+          // the text a call's envelope opens to, or the plaintext it opens; else what it threw
           const texts: Record<string, string> = {};
           for (const [call, run] of Object.entries(calls)) {
             texts[call] = await textOf(run);
@@ -294,7 +302,7 @@ describe("the package entry", () => {
   it("encrypt and combine reject bytes, a buffer, a string, a number or an array as options or config with InvalidArgument", async () => {
     const holders = HOLDERS.secp256k1;
     const recipients = holders.map(([, pk]) => fromHex(pk));
-    const envelope = await encrypt(recipients, 2, utf8("hello"));
+    const envelope = encrypt(recipients, 2, utf8("hello"));
     const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
     const notObjects: Record<string, unknown> = {
       "the aad bytes": utf8("label"),
@@ -308,15 +316,15 @@ describe("the package entry", () => {
     const outcomes: Record<string, Record<string, string>> = {};
     for (const [name, value] of Object.entries(notObjects)) {
       outcomes[name] = {
-        "encrypt's options": await outcomeOf(
+        "encrypt's options": await outcomeOf(() =>
           encrypt(recipients, 2, utf8("hello"), value as EncryptOptions)
         ),
-        "encrypt's config": await outcomeOf(
+        "encrypt's config": await outcomeOf(() =>
           encrypt(recipients, 2, utf8("hello"), {
             config: value as EncryptOptions["config"],
           })
         ),
-        "combine's options": await outcomeOf(
+        "combine's options": await outcomeOf(() =>
           combine(envelope, shares, value as CombineOptions)
         ),
       };
@@ -347,7 +355,7 @@ describe("the package entry", () => {
       [Symbol.toStringTag]: "Module",
     });
     const aad = utf8("label");
-    const envelope = await encrypt(
+    const envelope = encrypt(
       recipients,
       2,
       utf8("hello"),
@@ -359,9 +367,9 @@ describe("the package entry", () => {
     // with that aad
     expect({
       suite: envelope[1],
-      "without the aad": await outcomeOf(combine(envelope, shares)),
+      "without the aad": await outcomeOf(() => combine(envelope, shares)),
       "with the aad": new TextDecoder().decode(
-        await combine(envelope, shares, tagged({ aad }))
+        combine(envelope, shares, tagged({ aad }))
       ),
     }).toEqual({
       suite: 0x11,
@@ -378,7 +386,7 @@ describe("the package entry", () => {
     const asFunction = <T extends object>(fields: T) =>
       Object.assign(() => undefined, fields);
     const aad = utf8("label");
-    const envelope = await encrypt(
+    const envelope = encrypt(
       recipients,
       2,
       utf8("hello"),
@@ -389,9 +397,9 @@ describe("the package entry", () => {
     // suite 0x11 is x25519 with AES-256-GCM
     expect({
       suite: envelope[1],
-      "without the aad": await outcomeOf(combine(envelope, shares)),
+      "without the aad": await outcomeOf(() => combine(envelope, shares)),
       "with the aad": new TextDecoder().decode(
-        await combine(envelope, shares, asFunction({ aad }))
+        combine(envelope, shares, asFunction({ aad }))
       ),
     }).toEqual({
       suite: 0x11,
@@ -403,19 +411,19 @@ describe("the package entry", () => {
   it("encrypt and combine read null options, a null config and a null aad as left out", async () => {
     const holders = HOLDERS.secp256k1;
     const recipients = holders.map(([, pk]) => fromHex(pk));
-    const opened = async (envelope: Uint8Array, options?: CombineOptions) => {
+    const opened = (envelope: Uint8Array, options?: CombineOptions) => {
       const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
-      return new TextDecoder().decode(await combine(envelope, shares, options));
+      return new TextDecoder().decode(combine(envelope, shares, options));
     };
     const withNull = (options: object) => options as EncryptOptions & CombineOptions;
 
-    const nullOptions = await encrypt(
+    const nullOptions = encrypt(
       recipients,
       2,
       utf8("hello"),
       null as unknown as EncryptOptions
     );
-    const nullFields = await encrypt(
+    const nullFields = encrypt(
       recipients,
       2,
       utf8("hello"),
@@ -425,13 +433,10 @@ describe("the package entry", () => {
     // suite 0x01, the default, is the envelope's second byte, and an envelope sealed with an
     // empty aad opens without one
     expect({
-      "null options": [nullOptions[1], await opened(nullOptions)],
-      "a null aad and config": [nullFields[1], await opened(nullFields)],
-      "combine's null options": await opened(
-        nullOptions,
-        null as unknown as CombineOptions
-      ),
-      "combine's null aad": await opened(nullOptions, withNull({ aad: null })),
+      "null options": [nullOptions[1], opened(nullOptions)],
+      "a null aad and config": [nullFields[1], opened(nullFields)],
+      "combine's null options": opened(nullOptions, null as unknown as CombineOptions),
+      "combine's null aad": opened(nullOptions, withNull({ aad: null })),
     }).toEqual({
       "null options": [0x01, "hello"],
       "a null aad and config": [0x01, "hello"],
@@ -443,7 +448,7 @@ describe("the package entry", () => {
   it("encrypt rejects recipients, and combine shares, that aren't an array with InvalidArgument", async () => {
     const holders = HOLDERS.secp256k1;
     const recipients = holders.map(([, pk]) => fromHex(pk));
-    const envelope = await encrypt(recipients, 2, utf8("hello"));
+    const envelope = encrypt(recipients, 2, utf8("hello"));
     const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
     const notArrays = (items: Uint8Array[]): Record<string, unknown> => ({
       "a string": "abc",
@@ -456,12 +461,14 @@ describe("the package entry", () => {
 
     const outcomes: Record<string, Record<string, string>> = { encrypt: {}, combine: {} };
     for (const [name, value] of Object.entries(notArrays(recipients))) {
-      outcomes.encrypt[name] = await outcomeOf(
+      outcomes.encrypt[name] = await outcomeOf(() =>
         encrypt(value as Uint8Array[], 2, utf8("hello"))
       );
     }
     for (const [name, value] of Object.entries(notArrays(shares))) {
-      outcomes.combine[name] = await outcomeOf(combine(envelope, value as Uint8Array[]));
+      outcomes.combine[name] = await outcomeOf(() =>
+        combine(envelope, value as Uint8Array[])
+      );
     }
 
     const allInvalid = {
@@ -480,7 +487,7 @@ describe("the package entry", () => {
   it("encrypt and combine reject recipients, or shares, whose length isn't a number, before they read any", async () => {
     const holders = HOLDERS.secp256k1;
     const recipients = holders.map(([, pk]) => fromHex(pk));
-    const envelope = await encrypt(recipients, 2, utf8("hello"));
+    const envelope = encrypt(recipients, 2, utf8("hello"));
     const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
     let reads = 0;
     const shifting = (items: Uint8Array[]) => {
@@ -497,8 +504,8 @@ describe("the package entry", () => {
     };
 
     const outcomes = {
-      encrypt: await outcomeOf(encrypt(shifting(recipients), 2, utf8("hello"))),
-      combine: await outcomeOf(combine(envelope, shifting(shares))),
+      encrypt: await outcomeOf(() => encrypt(shifting(recipients), 2, utf8("hello"))),
+      combine: await outcomeOf(() => combine(envelope, shifting(shares))),
     };
     expect({ outcomes, reads }).toEqual({
       outcomes: { encrypt: "InvalidArgument", combine: "InvalidArgument" },
@@ -510,7 +517,7 @@ describe("the package entry", () => {
   it("encrypt and combine read the length of recipients, or shares, once", async () => {
     const holders = HOLDERS.secp256k1;
     const recipients = holders.map(([, pk]) => fromHex(pk));
-    const envelope = await encrypt(recipients, 2, utf8("hello"));
+    const envelope = encrypt(recipients, 2, utf8("hello"));
     const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
     const lengthReads = { encrypt: 0, combine: 0 };
     const shifting = (items: Uint8Array[], call: "encrypt" | "combine") =>
@@ -525,13 +532,13 @@ describe("the package entry", () => {
       });
 
     const outcomes = {
-      encrypt: await outcomeOf(
+      encrypt: await outcomeOf(() =>
         encrypt(shifting(recipients, "encrypt"), 2, utf8("hello"))
       ),
-      combine: await outcomeOf(combine(envelope, shifting(shares, "combine"))),
+      combine: await outcomeOf(() => combine(envelope, shifting(shares, "combine"))),
     };
     expect({ outcomes, lengthReads }).toEqual({
-      outcomes: { encrypt: "resolved", combine: "resolved" },
+      outcomes: { encrypt: "returned", combine: "returned" },
       lengthReads: { encrypt: 1, combine: 1 },
     });
   });
@@ -546,13 +553,13 @@ describe("the package entry", () => {
 
     it(`seals and opens with views into resizable buffers, with ${symmetricAlgorithm}`, async () => {
       const plaintext = utf8("hello");
-      const envelope = await encrypt(recipients(), 2, resizableView(plaintext).view, {
+      const envelope = encrypt(recipients(), 2, resizableView(plaintext).view, {
         aad: resizableView(utf8("label")).view,
         config,
       });
 
       const aad = resizableView(utf8("label")).view;
-      expect(await combine(envelope, sharesOf(envelope), { aad })).toEqual(plaintext);
+      expect(combine(envelope, sharesOf(envelope), { aad })).toEqual(plaintext);
     });
 
     it(`encrypt rejects a plaintext that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
@@ -570,7 +577,7 @@ describe("the package entry", () => {
     });
 
     it(`combine rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
-      const envelope = await encrypt(recipients(), 2, utf8("hello"), {
+      const envelope = encrypt(recipients(), 2, utf8("hello"), {
         aad: utf8("hello"),
         config,
       });
@@ -580,43 +587,66 @@ describe("the package entry", () => {
       expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
     });
 
-    // encrypt awaits before it reads these bytes, so a caller can shrink the buffer after the
-    // call. combine reads its aad before it returns its promise, so a shrink after the call
-    // comes too late to change what it read.
-    it(`rejects a plaintext or aad whose buffer shrinks while encrypt runs, and opens with the aad combine was called with, with ${symmetricAlgorithm}`, async () => {
+    // encrypt checks the plaintext and the aad before it reads the recipients, and combine
+    // checks the aad before it reads the shares, so a getter there shrinks a checked buffer
+    it(`seals and opens the plaintext and aad it was called with when their buffers shrink during the call, with ${symmetricAlgorithm}`, async () => {
+      // the items, with a getter at 1 that runs `change`
+      const changingAt1 = (items: Uint8Array[], change: () => void) => {
+        const out = [items[0]];
+        Object.defineProperty(out, 1, {
+          get: () => {
+            change();
+            return items[1];
+          },
+          enumerable: true,
+        });
+        return out;
+      };
+      const label = utf8("label");
+      const openedWithLabel = (envelope: Uint8Array) =>
+        combine(envelope, sharesOf(envelope), { aad: label });
       const plaintext = resizableView(utf8("hello"));
-      const sealingPlaintext = encrypt(recipients(), 2, plaintext.view, { config });
-      plaintext.buffer.resize(0);
-
       const aad = resizableView(utf8("label"));
-      const sealingAad = encrypt(recipients(), 2, utf8("hello"), {
-        aad: aad.view,
-        config,
-      });
-      aad.buffer.resize(0);
-
-      const envelope = await encrypt(recipients(), 2, utf8("hello"), {
-        aad: utf8("label"),
-        config,
-      });
-      const shares = sharesOf(envelope);
+      const envelope = encrypt(recipients(), 2, utf8("hello"), { aad: label, config });
       const openingAad = resizableView(utf8("label"));
-      const opening = combine(envelope, shares, { aad: openingAad.view });
-      openingAad.buffer.resize(0);
 
       expect({
-        "encrypt's plaintext": await outcomeOf(sealingPlaintext),
-        "encrypt's aad": await outcomeOf(sealingAad),
-        "combine's aad": await outcomeOf(opening),
+        "encrypt's plaintext": await textOf(() =>
+          openedWithLabel(
+            encrypt(
+              changingAt1(recipients(), () => plaintext.buffer.resize(0)),
+              2,
+              plaintext.view,
+              { aad: label, config }
+            )
+          )
+        ),
+        "encrypt's aad": await textOf(() =>
+          openedWithLabel(
+            encrypt(
+              changingAt1(recipients(), () => aad.buffer.resize(0)),
+              2,
+              utf8("hello"),
+              { aad: aad.view, config }
+            )
+          )
+        ),
+        "combine's aad": await textOf(() =>
+          combine(
+            envelope,
+            changingAt1(sharesOf(envelope), () => openingAad.buffer.resize(0)),
+            { aad: openingAad.view }
+          )
+        ),
       }).toEqual({
-        "encrypt's plaintext": "InvalidArgument",
-        "encrypt's aad": "InvalidArgument",
-        "combine's aad": "resolved",
+        "encrypt's plaintext": "hello",
+        "encrypt's aad": "hello",
+        "combine's aad": "hello",
       });
     });
 
     it(`decryptShare and combine reject an envelope that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
-      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const shares = sharesOf(envelope);
       const [secretKey] = holders[0];
 
@@ -632,7 +662,7 @@ describe("the package entry", () => {
     });
 
     it(`combine rejects a share that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
-      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const [share] = sharesOf(envelope);
 
       const outcomes = await outcomesOf((bytes) => combine(envelope, [share, bytes]));
@@ -642,11 +672,11 @@ describe("the package entry", () => {
     // combine reads each share at step 2, after it parses the envelope at step 1, so a getter
     // there changes the envelope's buffer during the call
     it(`combine opens the envelope it was called with when its buffer changes during the call, with ${symmetricAlgorithm}`, async () => {
-      const envelope = await encrypt(recipients(), 2, utf8("hello"), { config });
+      const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const shares = sharesOf(envelope);
-      // what combine returns, decoded, or the code it rejects with, when reading the second
-      // share makes the change
-      const openedAfter = async (bytes: Uint8Array, change: () => void) => {
+      // what combine returns, decoded, or the code it throws, when reading the second share
+      // makes the change
+      const openedAfter = (bytes: Uint8Array, change: () => void) => {
         const input = [shares[0]];
         Object.defineProperty(input, 1, {
           get: () => {
@@ -655,10 +685,7 @@ describe("the package entry", () => {
           },
           enumerable: true,
         });
-        return combine(bytes, input).then(
-          (plaintext) => new TextDecoder().decode(plaintext),
-          (e: unknown) => (e instanceof ThresholdError ? e.code : `threw ${e}`)
-        );
+        return textOf(() => combine(bytes, input));
       };
 
       const outcomes: Record<string, string> = {};
@@ -707,9 +734,100 @@ describe("the package entry", () => {
     });
   }
 
-  it("throws a ThresholdError with a code", async () => {
-    const error = await combine(new Uint8Array(3), []).catch((e: unknown) => e);
+  it("throws a ThresholdError with a code", () => {
+    let error: unknown;
+    try {
+      combine(new Uint8Array(3), []);
+    } catch (e) {
+      error = e;
+    }
     expect(error).toBeInstanceOf(ThresholdError);
     expect((error as ThresholdError).code).toBe("MalformedEnvelope");
+  });
+});
+
+// An async function runs its body before it returns, up to its first await, and a throw in it
+// rejects the promise.
+describe("encryptAsync and combineAsync", () => {
+  const holders = HOLDERS.x25519;
+  const recipients = () => holders.map(([, pk]) => fromHex(pk));
+  const config = { ellipticCurve: "x25519" } as const;
+  const sharesOf = (envelope: Uint8Array) =>
+    holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
+  const label = utf8("label");
+
+  it("resolve to an envelope that combine opens, and to the plaintext", async () => {
+    const sealed = await encryptAsync(recipients(), 2, utf8("hello"), {
+      aad: label,
+      config,
+    });
+    const envelope = encrypt(recipients(), 2, utf8("hello"), { aad: label, config });
+
+    expect({
+      encryptAsync: await textOf(() => combine(sealed, sharesOf(sealed), { aad: label })),
+      combineAsync: await textOf(() =>
+        combineAsync(envelope, sharesOf(envelope), { aad: label })
+      ),
+    }).toEqual({ encryptAsync: "hello", combineAsync: "hello" });
+  });
+
+  it("reject with the ThresholdError that encrypt and combine throw, and throw nothing themselves", async () => {
+    const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
+    const calls: Record<string, () => Promise<Uint8Array>> = {
+      "encryptAsync, threshold 3 of 2": () =>
+        encryptAsync(recipients(), 3, utf8("hello"), { config }),
+      "combineAsync, one share": () =>
+        combineAsync(envelope, sharesOf(envelope).slice(1)),
+    };
+
+    const outcomes: Record<string, string> = {};
+    for (const [name, call] of Object.entries(calls)) {
+      let promise: Promise<Uint8Array>;
+      try {
+        promise = call();
+      } catch (e) {
+        outcomes[name] = `threw ${e}`;
+        continue;
+      }
+      outcomes[name] = await outcomeOf(() => promise);
+    }
+    expect(outcomes).toEqual({
+      "encryptAsync, threshold 3 of 2": "InvalidArgument",
+      "combineAsync, one share": "NotEnoughShares",
+    });
+  });
+
+  // They have no await, so they run encrypt or combine in full before they return.
+  it("read their arguments before they return, so a buffer that shrinks after the call has no effect", async () => {
+    const plaintext = resizableView(utf8("hello"));
+    const withPlaintext = encryptAsync(recipients(), 2, plaintext.view, {
+      aad: label,
+      config,
+    });
+    plaintext.buffer.resize(0);
+    const aad = resizableView(utf8("label"));
+    const withAad = encryptAsync(recipients(), 2, utf8("hello"), {
+      aad: aad.view,
+      config,
+    });
+    aad.buffer.resize(0);
+    const envelope = encrypt(recipients(), 2, utf8("hello"), { aad: label, config });
+    const openingAad = resizableView(utf8("label"));
+    const opening = combineAsync(envelope, sharesOf(envelope), { aad: openingAad.view });
+    openingAad.buffer.resize(0);
+
+    const openedWithLabel = async (sealing: Promise<Uint8Array>) => {
+      const sealed = await sealing;
+      return combine(sealed, sharesOf(sealed), { aad: label });
+    };
+    expect({
+      "encryptAsync's plaintext": await textOf(() => openedWithLabel(withPlaintext)),
+      "encryptAsync's aad": await textOf(() => openedWithLabel(withAad)),
+      "combineAsync's aad": await textOf(() => opening),
+    }).toEqual({
+      "encryptAsync's plaintext": "hello",
+      "encryptAsync's aad": "hello",
+      "combineAsync's aad": "hello",
+    });
   });
 });

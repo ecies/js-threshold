@@ -31,9 +31,9 @@ const SECP256K1 = suiteWithId(0x01);
 const X25519 = suiteWithId(0x11);
 const ED25519 = suiteWithId(0x21);
 
-async function envelopeFor(suite: Suite, n = 3) {
+function envelopeFor(suite: Suite, n = 3) {
   const holders = keyPairs(suite.ellipticCurve, n);
-  const envelope = await encrypt(
+  const envelope = encrypt(
     holders.map((h) => h.publicKey),
     2,
     PLAINTEXT,
@@ -59,7 +59,7 @@ describe("decryptShare", () => {
       [ED25519, []],
     ] as const;
     for (const [suite, curveSpecific] of cases) {
-      const { holders, envelope } = await envelopeFor(suite);
+      const { holders, envelope } = envelopeFor(suite);
       const sk = holders[0].secretKey;
       for (const bad of [sk.subarray(1), new Uint8Array(33), ...curveSpecific]) {
         expect(await codeOf(() => decryptShare(bad, envelope))).toBe("InvalidArgument");
@@ -68,7 +68,7 @@ describe("decryptShare", () => {
   });
 
   it("parses the envelope before it checks the key", async () => {
-    const { envelope } = await envelopeFor(X25519);
+    const { envelope } = envelopeFor(X25519);
     const badKey = new Uint8Array(31);
     expect(await codeOf(() => decryptShare(badKey, envelope.subarray(0, 3)))).toBe(
       "MalformedEnvelope"
@@ -80,7 +80,7 @@ describe("decryptShare", () => {
   });
 
   it("rejects a key with no entry as NotARecipient", async () => {
-    const { envelope } = await envelopeFor(SECP256K1);
+    const { envelope } = envelopeFor(SECP256K1);
     const outsider = keyPair("secp256k1");
     expect(await codeOf(() => decryptShare(outsider.secretKey, envelope))).toBe(
       "NotARecipient"
@@ -90,8 +90,8 @@ describe("decryptShare", () => {
   it("rejects an entry copied whole into another envelope as ShareDecryptionFailed", async () => {
     const [alice, bob, carol, dave] = keyPairs("secp256k1", 4);
     const keysOf = (...holders: KeyPair[]) => holders.map((h) => h.publicKey);
-    const original = await encrypt(keysOf(alice, bob, carol), 2, PLAINTEXT);
-    const decoy = await encrypt(keysOf(alice, dave, carol), 2, PLAINTEXT);
+    const original = encrypt(keysOf(alice, bob, carol), 2, PLAINTEXT);
+    const decoy = encrypt(keysOf(alice, dave, carol), 2, PLAINTEXT);
     // alice's entry 0: her fingerprint and commitment, then her wrapped share
     const p = 36 + 64 * 3;
     const forged = Uint8Array.from(decoy);
@@ -106,7 +106,7 @@ describe("decryptShare", () => {
   it.each([SECP256K1, X25519, ED25519])(
     "rejects a changed byte in the holder's wrapped share or in the prelude, on $ellipticCurve",
     async (suite) => {
-      const { holders, envelope } = await envelopeFor(suite);
+      const { holders, envelope } = envelopeFor(suite);
       const p = 36 + 64 * 3;
       const offsets = [
         ...Array.from({ length: p - 4 }, (_, i) => 4 + i), // the key check and the table
@@ -128,7 +128,7 @@ describe("decryptShare", () => {
   it(
     "ignores the other wrapped shares and the content",
     async () => {
-      const { holders, envelope } = await envelopeFor(SECP256K1);
+      const { holders, envelope } = envelopeFor(SECP256K1);
       const sk = holders[0].secretKey;
       const share = decryptShare(sk, envelope);
       const p = 36 + 64 * 3;
@@ -140,7 +140,7 @@ describe("decryptShare", () => {
   );
 
   it("leaves the secret key as it was", async () => {
-    const { holders, envelope } = await envelopeFor(SECP256K1);
+    const { holders, envelope } = envelopeFor(SECP256K1);
     const sk = holders[0].secretKey;
     const before = Uint8Array.from(sk);
     decryptShare(sk, envelope);
