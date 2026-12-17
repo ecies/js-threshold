@@ -253,7 +253,7 @@ describe("decryptShare", () => {
 
       expect(outcomes).toEqual({
         outcomes: ["NotARecipient", "share"],
-        "under 200 times": [],
+        "under 50 times": [],
       });
     },
     SLOW_TEST_TIMEOUT

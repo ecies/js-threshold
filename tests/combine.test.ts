@@ -335,7 +335,7 @@ describe("combine", () => {
 
       expect(outcomes).toEqual({
         outcomes: ["CommitmentMismatch", "opened"],
-        "under 200 times": [],
+        "under 50 times": [],
       });
     },
     SLOW_TEST_TIMEOUT

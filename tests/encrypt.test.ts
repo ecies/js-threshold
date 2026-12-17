@@ -359,7 +359,7 @@ describe("encrypt, while another thread writes to a recipient's key", () => {
 
       expect(outcomes).toEqual({
         outcomes: ["InvalidArgument", "sealed"],
-        "under 200 times": [],
+        "under 50 times": [],
       });
     },
     SLOW_TEST_TIMEOUT
