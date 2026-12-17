@@ -27,13 +27,26 @@ export interface EncryptOptions {
  * Encrypts `plaintext` so that any `threshold` of the `recipients`, together, can open it.
  * Recipient i, in this order, gets the share at index i.
  */
-export async function encrypt(
+export function encrypt(
+  recipients: readonly Uint8Array[],
+  threshold: number,
+  plaintext: Uint8Array,
+  options?: EncryptOptions
+): Uint8Array {
+  return encryptWith(randomDraws, recipients, threshold, plaintext, options);
+}
+
+/**
+ * `encrypt`, with the envelope as a promise, which a failure rejects. It runs all of `encrypt`
+ * before it returns, so the event loop runs nothing else in the meantime.
+ */
+export async function encryptAsync(
   recipients: readonly Uint8Array[],
   threshold: number,
   plaintext: Uint8Array,
   options?: EncryptOptions
 ): Promise<Uint8Array> {
-  return encryptWith(randomDraws, recipients, threshold, plaintext, options);
+  return encrypt(recipients, threshold, plaintext, options);
 }
 
 /**
@@ -50,11 +63,11 @@ export interface Draws {
 }
 
 /** Where `encrypt`'s random values come from, once its inputs are valid. */
-export type Draw = (suite: Suite, n: number, threshold: number) => Promise<Draws>;
+export type Draw = (suite: Suite, n: number, threshold: number) => Draws;
 
 // If the random generator fails partway, this zeroes the secret values drawn so far. Once
 // they're all drawn, seal zeroes them.
-const randomDraws: Draw = async (suite, n, threshold) => {
+const randomDraws: Draw = (suite, n, threshold) => {
   const dataKey = randomBytes(DATA_KEY_LENGTH);
   const shares: Uint8Array[] = [];
   const wraps: WrapDraw[] = [];
@@ -83,57 +96,71 @@ function zeroSecrets(draws: Pick<Draws, "dataKey" | "shares" | "wraps">): void {
 
 /**
  * `encrypt`, with its random values from `draw`. Tests pass fixed ones to pin the bytes; the
- * package exports only `encrypt`.
+ * package exports `encrypt` and `encryptAsync`, which draw them at random.
  */
-export async function encryptWith(
+export function encryptWith(
   draw: Draw,
   recipients: readonly Uint8Array[],
   threshold: number,
   plaintext: Uint8Array,
   options?: EncryptOptions
-): Promise<Uint8Array> {
-  // Read before anything is drawn, so a getter that throws leaves nothing to zero. The aad's
-  // bytes are checked where they're read.
+): Uint8Array {
+  // Read before anything is drawn, so a getter that throws leaves nothing to zero.
   const { aad, config } = optionsOf(options, "options");
-  // a field set to undefined is missing, so it takes the default too
-  const given = Object.entries(optionsOf(config, "config")).filter(
-    ([, v]) => v !== undefined
-  );
-  const suite = suiteFor({ ...new Config(), ...Object.fromEntries(given) });
-  if (suite === undefined) {
-    throw new ThresholdError("InvalidArgument", "config matches no suite");
-  }
-  const items = itemsOf(recipients, "recipients", MAX_RECIPIENTS);
-  const n = items.length;
-  // Checked first, so nothing below converts it: the message would throw a TypeError for a
-  // Symbol and run an object's toString.
-  if (typeof threshold !== "number") {
-    throw new ThresholdError("InvalidArgument", "threshold must be a number");
-  }
-  // itemsOf has refused more than MAX_RECIPIENTS, so 2 ≤ K ≤ N ≤ 255 holds with this
-  if (!Number.isInteger(threshold) || threshold < 2 || threshold > n) {
-    throw new ThresholdError("InvalidArgument", `threshold ${threshold} of ${n}`);
-  }
-  const curve = suite.ellipticCurve;
-  const keys = items.map((recipient, i) => {
-    const key = canonicalPublicKey(curve, checkBytes(recipient, `recipient ${i}`));
-    if (key === undefined) {
+  // The caller's code can run until every input is checked: a getter in config or recipients,
+  // or one the byte check reads, such as a constructor getter in a recipient's prototype
+  // chain. That code could change, detach or shrink a buffer checked before it, so the aad and
+  // the plaintext are checked first and copied, and only the copies are read. The plaintext's
+  // copy is zeroed on every path.
+  const aadBytes = new Uint8Array(checkBytes(aad ?? new Uint8Array(), "aad"));
+  const plaintextBytes = new Uint8Array(checkBytes(plaintext, "plaintext"));
+  try {
+    // a field set to undefined is missing, so it takes the default too
+    const given = Object.entries(optionsOf(config, "config")).filter(
+      ([, v]) => v !== undefined
+    );
+    const suite = suiteFor({ ...new Config(), ...Object.fromEntries(given) });
+    if (suite === undefined) {
+      throw new ThresholdError("InvalidArgument", "config matches no suite");
+    }
+    const items = itemsOf(recipients, "recipients", MAX_RECIPIENTS);
+    const n = items.length;
+    // Checked first, so nothing below converts it: the message would throw a TypeError for a
+    // Symbol and run an object's toString.
+    if (typeof threshold !== "number") {
+      throw new ThresholdError("InvalidArgument", "threshold must be a number");
+    }
+    // itemsOf has refused more than MAX_RECIPIENTS, so 2 ≤ K ≤ N ≤ 255 holds with this
+    if (!Number.isInteger(threshold) || threshold < 2 || threshold > n) {
+      throw new ThresholdError("InvalidArgument", `threshold ${threshold} of ${n}`);
+    }
+    const curve = suite.ellipticCurve;
+    // canonicalPublicKey reads an x25519 or ed25519 key to check it, then again to copy it.
+    // Another thread can write to a SharedArrayBuffer between the two, so each key is copied
+    // when it's checked, and only the copy is read.
+    const keys = items.map((recipient, i) => {
+      const copy = new Uint8Array(checkBytes(recipient, `recipient ${i}`));
+      const key = canonicalPublicKey(curve, copy);
+      if (key === undefined) {
+        throw new ThresholdError(
+          "InvalidArgument",
+          `recipient ${i} isn't a valid ${curve} key`
+        );
+      }
+      return key;
+    });
+    if (!allDistinct(keys)) {
       throw new ThresholdError(
         "InvalidArgument",
-        `recipient ${i} isn't a valid ${curve} key`
+        "two recipients have the same public key"
       );
     }
-    return key;
-  });
-  if (!allDistinct(keys)) {
-    throw new ThresholdError(
-      "InvalidArgument",
-      "two recipients have the same public key"
-    );
-  }
 
-  const draws = await draw(suite, n, threshold);
-  return seal(suite, threshold, keys, draws, plaintext, aad ?? new Uint8Array());
+    const draws = draw(suite, n, threshold);
+    return seal(suite, threshold, keys, draws, plaintextBytes, aadBytes);
+  } finally {
+    plaintextBytes.fill(0);
+  }
 }
 
 // SPEC.md's steps 3 to 6, from valid inputs and the draws. It zeroes the secret draws on every

@@ -32,14 +32,14 @@ const recipients = admins.map((sk) => sk.publicKey.toBytes());
 
 // any two of the three can open it
 const aad = encoder.encode("prod/app.env");
-const envelope = await encrypt(recipients, 2, encoder.encode("API_KEY=sk-123"), { aad });
+const envelope = encrypt(recipients, 2, encoder.encode("API_KEY=sk-123"), { aad });
 
 // each admin unwraps their own share, on their own machine
 const alice = decryptShare(admins[0].secret, envelope);
 const carol = decryptShare(admins[2].secret, envelope);
 
 // the combiner needs the envelope and any two shares, never a secret key
-const plaintext = await combine(envelope, [alice, carol], { aad });
+const plaintext = combine(envelope, [alice, carol], { aad });
 console.log(decoder.decode(plaintext)); // API_KEY=sk-123
 ```
 
@@ -56,7 +56,7 @@ Each key, envelope, share, `plaintext` and `aad` is a byte array: a `Uint8Array`
 
 `options`, `options.aad` and `options.config` can each be left out. A `null` counts as left out too, though the TypeScript types don't allow it.
 
-### `encrypt(recipients, threshold, plaintext, options?): Promise<Uint8Array>`
+### `encrypt(recipients, threshold, plaintext, options?): Uint8Array`
 
 Encrypts `plaintext` so that any `threshold` of the `recipients`, together, can open it. Returns the envelope.
 
@@ -71,9 +71,13 @@ Unwraps the holder's own share and checks it against its commitment. Returns a 6
 
 A share is a secret, since K of them open the envelope. Send it over a confidential channel, for example ECIES-encrypted to the combiner's key.
 
-### `combine(envelope, shares, options?): Promise<Uint8Array>`
+### `combine(envelope, shares, options?): Uint8Array`
 
 Opens the envelope with K or more shares from `decryptShare`, in any order, and returns the plaintext. `options.aad` is the `aad` that `encrypt` was given. It fails as a whole if any share fails.
+
+### `encryptAsync` and `combineAsync`
+
+`encryptAsync(recipients, threshold, plaintext, options?): Promise<Uint8Array>` and `combineAsync(envelope, shares, options?): Promise<Uint8Array>` take the same arguments as `encrypt` and `combine`, and return the same result as a promise. A failure rejects the promise instead of throwing. They do all the work before they return, as `encrypt` and `combine` do, so they block the event loop for as long. To keep it free, run them in a worker.
 
 ### Errors
 
@@ -102,7 +106,7 @@ Each failure below throws a `ThresholdError`, and its `code` says why. For a sha
 ```js
 // x25519 with XChaCha20-Poly1305: suite 0x13. The recipients are x25519 public keys,
 // such as new PrivateKey(undefined, "x25519").publicKey.toBytes()
-const envelope = await encrypt(recipients, 2, plaintext, {
+const envelope = encrypt(recipients, 2, plaintext, {
   config: { ellipticCurve: "x25519", symmetricAlgorithm: "xchacha20" },
 });
 ```

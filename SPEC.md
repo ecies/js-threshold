@@ -230,7 +230,7 @@ offset  size  field
 
 Errors are named after the conditions below. An implementation can report them in its own way, for example as error classes.
 
-The caller's `plaintext` and `aad` are checked where they're used, at step 5 of `encrypt` and step 12 of `combine`, not with the other inputs. In JavaScript, a caller can detach or shrink their buffer while the call is still running, and a view into it then reads as empty. `combine` also reads the envelope late, at steps 10 and 12, so at step 1 it parses a copy of the envelope. A change to the caller's envelope after step 1 then has no effect.
+In JavaScript, the caller's code can run while the inputs are checked: a getter among the arguments, or one that a byte check reads. That code can change a buffer that was checked before it, or detach or shrink it, and a view into a detached or shrunk buffer reads as empty. Another thread can write to a `SharedArrayBuffer` at any time. So at step 1, `encrypt` copies `plaintext` and `aad`, then each public key as it checks it, and `combine` copies `aad` and the envelope. `combine` copies each share at step 2. `decryptShare` copies the envelope and `sk` as it checks them. Each reads only the copies after that, so a change to the caller's buffers after their copy has no effect.
 
 In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: one from this realm, a `Buffer` or another subclass included, or a plain `Uint8Array` from another realm. A subclass from another realm isn't one. Once checked, a byte string is read through a plain `Uint8Array` over its bytes, so its own `constructor`, `Symbol.species` and `Symbol.iterator` don't change what's read. Each element of `recipients` and `shares` is read once, and a hole is an element that isn't a byte string.
 
@@ -238,14 +238,14 @@ In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: o
 
 `aad` defaults to empty, and `config` to eciesjs's default `Config`, which is suite `0x01`.
 
-1. **Validate the inputs.** Map `config` to a suite, check that `recipients` is a list of byte strings, and check that K is an integer with 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
+1. **Validate the inputs.** Check that `plaintext` and `aad` are byte strings that can be read in full. Map `config` to a suite, check that `recipients` is a list of byte strings, and check that K is an integer with 2 ≤ K ≤ N ≤ 255. Check that every public key is valid on the suite's curve (see [Keys and fingerprints](#keys-and-fingerprints)), and compute its `pk*`. If any of these fails, or two `pk*` are equal: `InvalidArgument`.
 2. **Draw the random values.** Draw `dk` and split it into N shares with threshold K. Then draw each wrap's `e` and nonce, and the content's nonce. An implementation can instead draw each value where it's used.
 3. **Build the prelude.** Compute `keyCheck`, each fingerprint and commitment, then the prelude.
 4. **Wrap the shares.** Wrap each share with its `wrapAD_i`, then append the wrapped shares to make the header.
-5. **Encrypt the content** with `contentKey` and its nonce. If `plaintext` or `aad` isn't a byte string, or can't be read in full: `InvalidArgument`.
+5. **Encrypt the content** with `contentKey` and its nonce.
 6. **Return** `header ‖ nonce ‖ tag ‖ ciphertext`.
 
-On every path, success or failure, zero `dk`, the polynomials' other coefficients, `contentKey`, the shares, and each wrap's `e` and `k`, as far as the platform allows. With the coefficients, any one share gives `dk`.
+On every path, success or failure, zero `dk`, the polynomials' other coefficients, `contentKey`, the shares, each wrap's `e` and `k`, and any copy of `plaintext`, as far as the platform allows. With the coefficients, any one share gives `dk`.
 
 ### Parsing an envelope
 
@@ -261,15 +261,15 @@ Both `decryptShare` and `combine` start here. Each check runs in order, before a
 
 ### decryptShare(sk, envelope)
 
-1. **Parse** the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
-2. **Check the secret key.** If `sk` isn't a byte string, or isn't a valid secret key on the suite's curve: `InvalidArgument`.
+1. **Parse** a copy of the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
+2. **Check the secret key.** If `sk` isn't a byte string, or isn't a valid secret key on the suite's curve: `InvalidArgument`. `sk` is copied once it is a byte string, and the steps after that read only the copy.
 3. **Find the entry.** Derive `pk*` from `sk`, then find the entry with its fingerprint. If there is none: `NotARecipient`.
 4. **Unwrap.** Check `E`, then unwrap `wrapped_i` with `sk` and `wrapAD_i` (see [Unwrapping](#wrapped-shares)). If `E` is invalid or decryption fails: `ShareDecryptionFailed`. The share isn't for `sk`, or the entry was altered, crafted or copied from another envelope.
 5. **Check the commitment.** If the share doesn't match `commitment_i`: `CommitmentMismatch`. The envelope was built wrong, and this share must not be handed in.
 6. **Check the x-coordinate.** If it is 0: `MalformedShare`.
 7. **Return** the share in the share format.
 
-On every path, zero the unwrapped share's copies that aren't returned, as far as the platform allows.
+On every path, zero the unwrapped share's copies that aren't returned and any copy of `sk`, as far as the platform allows.
 
 ### combine(envelope, shares, aad)
 
@@ -277,8 +277,8 @@ On every path, zero the unwrapped share's copies that aren't returned, as far as
 
 A share's position `p` is its place in the `shares` argument. Each step checks every share before the next step starts. Each share error (`InvalidArgument` for a share at step 2, `MalformedShare`, `WrongEnvelope`, `CommitmentMismatch` or `DuplicateShare`) lists every failing position, in order.
 
-1. **Parse** a copy of the envelope. If `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`.
-2. **Check the shape.** First, `shares` must be a list of at most 255 shares. Otherwise: `InvalidArgument`, with no positions. A longer list can't pass step 6, since N ≤ 255. Then each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
+1. **Check the aad, and parse** a copy of the envelope. If `aad` or `envelope` isn't a byte string, or can't be read in full: `InvalidArgument`. The `aad` is checked first.
+2. **Check the shape.** First, `shares` must be a list of at most 255 shares. Otherwise: `InvalidArgument`, with no positions. A longer list can't pass step 6, since N ≤ 255. Then each share must be a byte string that can be read in full. Otherwise: `InvalidArgument`. Each share is copied once it passes this check, and the steps after it read only the copies. A share that isn't 67 bytes needn't be copied, since the next check refuses it. Then each must be 67 bytes with version `0x01`. Otherwise: `MalformedShare`.
 3. **Check the envelope id.** Each share's id must match this envelope's. Otherwise: `WrongEnvelope`.
 4. **Check the index and x-coordinate.** Each share's index must be below N, and its x-coordinate must not be 0. Otherwise: `MalformedShare`.
 5. **Check the commitments.** Each share must match `commitment_i` for the index `i` it names. Otherwise: `CommitmentMismatch`.
@@ -288,10 +288,10 @@ A share's position `p` is its place in the `shares` argument. Each step checks e
 9. **Interpolate.** Find `dk` from the first K shares, in position order.
 10. **Check the key.** Compare `keyCheck(dk)` with the stored key check, in constant time. If they differ: `InconsistentShares`.
 11. **Check the remaining shares.** Every share after the first K must lie on the same polynomials. Otherwise: `InconsistentShares`.
-12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If `aad` isn't a byte string, or can't be read in full: `InvalidArgument`. If decryption fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
+12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If decryption fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
 13. **Return** the plaintext.
 
-On every path, success or failure, zero `dk`, `contentKey` and the share copies, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
+On every path from step 2 on, success or failure, zero `dk`, `contentKey` and the share copies from step 2, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
 
 **Who causes each failure:**
 - Steps 8, 10 and 11 can't come from holders: every share already matched its commitment. Only the envelope's creator can cause them.

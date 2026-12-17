@@ -15,6 +15,8 @@ import {
 import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
+import { outcomesWhileFlipping } from "./helpers/race";
+import { contentKey } from "./helpers/reference";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
 const PLAINTEXT = new TextEncoder().encode("secret");
@@ -24,6 +26,26 @@ const keysOf = (curve: Curve, n: number) => keyPairs(curve, n).map((h) => h.publ
 // encrypt with `bad` as the first of three recipients
 const encryptTo = (curve: Curve, bad: Uint8Array) =>
   encrypt([bad, ...keysOf(curve, 2)], 2, PLAINTEXT, { config: { ellipticCurve: curve } });
+
+// "returned", or the code and message of the ThresholdError `f` throws
+function outcomeOf(f: () => unknown): string {
+  try {
+    f();
+    return "returned";
+  } catch (e) {
+    return e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`;
+  }
+}
+
+// what `f` throws, or undefined if it returns
+function thrownBy(f: () => unknown): unknown {
+  try {
+    f();
+  } catch (e) {
+    return e;
+  }
+  return undefined;
+}
 
 describe("encrypt rejects with InvalidArgument", () => {
   // A number keeps a message that shows it, even one that isn't an integer.
@@ -88,11 +110,7 @@ describe("encrypt rejects with InvalidArgument", () => {
     };
     const outcomes: Record<string, string> = {};
     for (const [name, make] of Object.entries(thresholds)) {
-      outcomes[name] = await encrypt(recipients, make() as number, PLAINTEXT).then(
-        () => "resolved",
-        (e: unknown) =>
-          e instanceof ThresholdError ? `${e.code}: ${e.message}` : `threw ${e}`
-      );
+      outcomes[name] = outcomeOf(() => encrypt(recipients, make() as number, PLAINTEXT));
     }
     const refused = "InvalidArgument: threshold must be a number";
     expect({ outcomes, ran }).toEqual({
@@ -268,7 +286,7 @@ describe("encrypt accepts", () => {
     "255 recipients",
     async () => {
       const holders = keyPairs("x25519", 255);
-      const envelope = await encrypt(
+      const envelope = encrypt(
         holders.map((h) => h.publicKey),
         255,
         PLAINTEXT,
@@ -287,8 +305,8 @@ describe("encrypt accepts", () => {
     const uncompressed = compressed.map((pk) =>
       secp256k1.Point.fromBytes(pk).toBytes(false)
     );
-    const a = await encrypt(compressed, 2, PLAINTEXT);
-    const b = await encrypt(uncompressed, 2, PLAINTEXT);
+    const a = encrypt(compressed, 2, PLAINTEXT);
+    const b = encrypt(uncompressed, 2, PLAINTEXT);
 
     // the recipient table's fingerprints, at 36 and 100
     for (const offset of [36, 100]) {
@@ -308,9 +326,44 @@ describe("encrypt accepts", () => {
     const recipients = [holders[0].publicKey];
     Object.defineProperty(recipients, 1, { get: () => reads.shift(), enumerable: true });
 
-    const envelope = await encrypt(recipients, 2, PLAINTEXT);
+    const envelope = encrypt(recipients, 2, PLAINTEXT);
     expect(decryptShare(holders[1].secretKey, envelope)[33]).toBe(1);
   });
+});
+
+describe("encrypt, while another thread writes to a recipient's key", () => {
+  // Another thread can write to a key in a SharedArrayBuffer at any time. A worker sets and
+  // clears bit 255 of recipient 1's x25519 key while encrypt runs; with the bit set, the key
+  // isn't canonical. encrypt must refuse the key, or seal for the canonical key it checked,
+  // which recipient 1's secret key then finds.
+  it(
+    "seals for the key it checked, or refuses it",
+    async () => {
+      const holders = keyPairs("x25519", 2);
+      const shared = new Uint8Array(new SharedArrayBuffer(32));
+      shared.set(holders[1].publicKey);
+      const config = { ellipticCurve: "x25519" } as const;
+      const outcomes = await outcomesWhileFlipping(
+        shared,
+        31,
+        0x80,
+        () => {
+          const envelope = encrypt([holders[0].publicKey, shared], 2, PLAINTEXT, {
+            config,
+          });
+          decryptShare(holders[1].secretKey, envelope);
+          return "sealed";
+        },
+        ["InvalidArgument", "sealed"]
+      );
+
+      expect(outcomes).toEqual({
+        outcomes: ["InvalidArgument", "sealed"],
+        "under 50 times": [],
+      });
+    },
+    SLOW_TEST_TIMEOUT
+  );
 });
 
 describe("encrypt's random values", () => {
@@ -322,7 +375,7 @@ describe("encrypt's random values", () => {
     const header = prelude + 97 * 2;
     const labelled: [string, Uint8Array][] = [];
     for (const e of [0, 1]) {
-      const envelope = await encrypt(recipients, 2, PLAINTEXT, { config });
+      const envelope = encrypt(recipients, 2, PLAINTEXT, { config });
       labelled.push([`envelope ${e}'s key check`, envelope.subarray(4, 36)]);
       for (const i of [0, 1]) {
         const entry = 36 + 64 * i;
@@ -364,7 +417,7 @@ describe("when the random generator fails", () => {
   const recipients = keysOf("x25519", 3);
   const config = { ellipticCurve: "x25519" } as const;
   const source = globalThis.crypto;
-  const encryptFailingAt = async (failAt: number) => {
+  const encryptFailingAt = (failAt: number) => {
     const drawn: Uint8Array[] = [];
     const original = source.getRandomValues;
     const fill = original.bind(source);
@@ -376,10 +429,12 @@ describe("when the random generator fails", () => {
       return fill(array);
     };
     try {
-      const outcome = await encrypt(recipients, 2, PLAINTEXT, { config }).then(
-        () => "sealed",
-        (e: Error) => e.message
-      );
+      let outcome = "sealed";
+      try {
+        encrypt(recipients, 2, PLAINTEXT, { config });
+      } catch (e) {
+        outcome = (e as Error).message;
+      }
       return {
         outcome,
         calls: drawn.length,
@@ -391,7 +446,7 @@ describe("when the random generator fails", () => {
   };
 
   it("encrypt zeroes the data key, the coefficients and the ephemeral keys drawn so far, at whichever call it fails", async () => {
-    const whole = await encryptFailingAt(Number.POSITIVE_INFINITY);
+    const whole = encryptFailingAt(Number.POSITIVE_INFINITY);
     expect(whole.outcome).toBe("sealed");
     expect(whole.secrets).toHaveLength(5);
 
@@ -399,7 +454,7 @@ describe("when the random generator fails", () => {
     const expected: string[] = [];
     // the first call draws the data key, so a failure there leaves nothing drawn
     for (let failAt = 1; failAt < whole.calls; failAt++) {
-      const { outcome, secrets } = await encryptFailingAt(failAt);
+      const { outcome, secrets } = encryptFailingAt(failAt);
       const nonZero = secrets.filter((value) => value.some((byte) => byte !== 0));
       outcomes.push(`call ${failAt}: ${outcome}, ${nonZero.length} left non-zero`);
       expected.push(`call ${failAt}: no randomness, 0 left non-zero`);
@@ -410,7 +465,7 @@ describe("when the random generator fails", () => {
   // split computes the shares rather than drawing them, so this test watches for 33-byte
   // values being zeroed. The last call draws the content nonce, once every share exists.
   it("encrypt zeroes the shares when it fails after split", async () => {
-    const whole = await encryptFailingAt(Number.POSITIVE_INFINITY);
+    const whole = encryptFailingAt(Number.POSITIVE_INFINITY);
     const zeroFilled: Uint8Array[] = [];
     const fill = Uint8Array.prototype.fill;
     Uint8Array.prototype.fill = function (
@@ -422,9 +477,12 @@ describe("when the random generator fails", () => {
       }
       return fill.apply(this, args);
     };
-    const failed = await encryptFailingAt(whole.calls - 1).finally(() => {
+    let failed: ReturnType<typeof encryptFailingAt>;
+    try {
+      failed = encryptFailingAt(whole.calls - 1);
+    } finally {
       Uint8Array.prototype.fill = fill;
-    });
+    }
 
     expect(failed.outcome).toBe("no randomness");
     expect(zeroFilled.filter((value) => value.length === 33)).toHaveLength(3);
@@ -456,19 +514,20 @@ describe("encryptWith", () => {
   it("zeroes the data key, the shares and the ephemeral keys it's given, and leaves the nonces", async () => {
     const draws = await drawn();
     const nonces = structuredClone(noncesOf(draws));
-    await encryptWith(async () => draws, recipients, 2, PLAINTEXT);
+    encryptWith(() => draws, recipients, 2, PLAINTEXT);
 
     expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
     expect(noncesOf(draws)).toEqual(nonces);
   });
 
-  it("zeroes them when it fails, too", async () => {
+  // The cipher refuses a nonce that isn't a Uint8Array when it's made, so this fails at the
+  // content, after every wrap.
+  it("zeroes them when sealing the content fails", async () => {
     const draws = await drawn();
-    const detached = Uint8Array.from(PLAINTEXT);
-    (detached.buffer as ArrayBuffer & { transfer(): ArrayBuffer }).transfer();
-    await expect(
-      encryptWith(async () => draws, recipients, 2, detached)
-    ).rejects.toThrow();
+    const contentNonce = Array.from(draws.contentNonce) as unknown as Uint8Array;
+    expect(() =>
+      encryptWith(() => ({ ...draws, contentNonce }), recipients, 2, PLAINTEXT)
+    ).toThrow();
 
     expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
   });
@@ -482,37 +541,127 @@ describe("encryptWith", () => {
         throw failure;
       },
     });
-    await expect(encryptWith(async () => draws, recipients, 2, PLAINTEXT)).rejects.toBe(
+    expect(thrownBy(() => encryptWith(() => draws, recipients, 2, PLAINTEXT))).toBe(
       failure
     );
 
     expect(secretsOf(draws)).toEqual(zeroed(secretsOf(draws)));
   });
 
+  // What `f` does, and how many arrays holding exactly `bytes` it zeroes with fill(0)
+  function copiesZeroedBy(bytes: Uint8Array, f: () => unknown): [string, number] {
+    let zeroed = 0;
+    const fill = Uint8Array.prototype.fill;
+    Uint8Array.prototype.fill = function (
+      this: Uint8Array,
+      ...args: Parameters<typeof fill>
+    ) {
+      if (
+        args.length === 1 &&
+        args[0] === 0 &&
+        this.length === bytes.length &&
+        this.every((byte, i) => byte === bytes[i])
+      ) {
+        zeroed++;
+      }
+      return fill.apply(this, args);
+    };
+    try {
+      f();
+      return ["returned", zeroed];
+    } catch (e) {
+      return [e instanceof ThresholdError ? e.code : `${(e as Error).name}`, zeroed];
+    } finally {
+      Uint8Array.prototype.fill = fill;
+    }
+  }
+
+  // It copies the plaintext when it checks it, before the recipients, and the copy is as
+  // secret as the plaintext.
+  it("zeroes its copy of the plaintext, whether it seals the envelope or not", async () => {
+    const valid = await drawn();
+    const failingWrap = await drawn();
+    Object.assign(failingWrap.wraps[2].ephemeral, {
+      encapsulate: () => {
+        throw new Error("no shared key");
+      },
+    });
+    const refusedNonce = await drawn();
+    const contentNonce = Array.from(refusedNonce.contentNonce) as unknown as Uint8Array;
+    const notDrawn = (): Draws => {
+      throw new Error("drawn");
+    };
+    const notAKey = new Uint8Array(33);
+
+    expect({
+      sealed: copiesZeroedBy(PLAINTEXT, () =>
+        encryptWith(() => valid, recipients, 2, PLAINTEXT)
+      ),
+      "a recipient that isn't a key": copiesZeroedBy(PLAINTEXT, () =>
+        encryptWith(notDrawn, [notAKey, ...recipients.slice(1)], 2, PLAINTEXT)
+      ),
+      "a wrap that fails": copiesZeroedBy(PLAINTEXT, () =>
+        encryptWith(() => failingWrap, recipients, 2, PLAINTEXT)
+      ),
+      "a content nonce the cipher refuses": copiesZeroedBy(PLAINTEXT, () =>
+        encryptWith(() => ({ ...refusedNonce, contentNonce }), recipients, 2, PLAINTEXT)
+      ),
+    }).toEqual({
+      sealed: ["returned", 1],
+      "a recipient that isn't a key": ["InvalidArgument", 1],
+      "a wrap that fails": ["Error", 1],
+      "a content nonce the cipher refuses": ["Error", 1],
+    });
+  });
+
+  // The content key is derived from the data key after every wrap. Each key is computed
+  // first, since encryptWith zeroes the data key it's given.
+  it("zeroes the content key, whether it seals the content or not", async () => {
+    const valid = await drawn();
+    const refusedNonce = await drawn();
+    const contentNonce = Array.from(refusedNonce.contentNonce) as unknown as Uint8Array;
+    const validKey = contentKey(valid.dataKey);
+    const refusedKey = contentKey(refusedNonce.dataKey);
+
+    expect({
+      sealed: copiesZeroedBy(validKey, () =>
+        encryptWith(() => valid, recipients, 2, PLAINTEXT)
+      ),
+      "a content nonce the cipher refuses": copiesZeroedBy(refusedKey, () =>
+        encryptWith(() => ({ ...refusedNonce, contentNonce }), recipients, 2, PLAINTEXT)
+      ),
+    }).toEqual({
+      // Two each: noble's hkdf zeroes the block it derives the key in before it returns a copy,
+      // and sealContent zeroes that copy.
+      sealed: ["returned", 2],
+      "a content nonce the cipher refuses": ["Error", 2],
+    });
+  });
+
   // so a getter that throws leaves no secret to zero
   it("draws nothing when reading its options throws", async () => {
+    const fixed = await drawn();
     let draws = 0;
-    const draw = async () => {
+    const draw = () => {
       draws++;
-      return drawn();
+      return fixed;
     };
     const options = {
       get aad(): Uint8Array {
         throw new Error("no aad");
       },
     };
-    await expect(encryptWith(draw, recipients, 2, PLAINTEXT, options)).rejects.toThrow(
-      "no aad"
-    );
+    expect(() => encryptWith(draw, recipients, 2, PLAINTEXT, options)).toThrow("no aad");
 
     expect(draws).toBe(0);
   });
 
   it("draws nothing when it refuses its options", async () => {
+    const fixed = await drawn();
     let draws = 0;
-    const draw = async () => {
+    const draw = () => {
       draws++;
-      return drawn();
+      return fixed;
     };
     const options = new TextEncoder().encode("prod/app.env") as unknown as EncryptOptions;
     expect(await codeOf(() => encryptWith(draw, recipients, 2, PLAINTEXT, options))).toBe(

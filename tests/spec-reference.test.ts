@@ -22,7 +22,7 @@ const AAD = new TextEncoder().encode("prod/app.env");
 describe.each(SPEC_SUITES)("suite $id", (suite) => {
   it(`${hex(suite.id)}: encrypt's envelope opens by SPEC.md's steps`, async () => {
     const holders = keyPairs(suite.ellipticCurve, 3);
-    const envelope = await encrypt(
+    const envelope = encrypt(
       holders.map((h) => h.publicKey),
       2,
       PLAINTEXT,
@@ -50,7 +50,7 @@ describe.each(SPEC_SUITES)("suite $id", (suite) => {
     expect(shares).toEqual(
       holders.map((h) => decryptShareBySpec(suite, h.secretKey, envelope))
     );
-    const opened = await combine(envelope, [shares[1], shares[2]], { aad: AAD });
+    const opened = combine(envelope, [shares[1], shares[2]], { aad: AAD });
     expect(opened).toEqual(PLAINTEXT);
   });
 
@@ -76,8 +76,8 @@ describe.each(SPEC_SUITES)("suite $id", (suite) => {
     });
 
     const asked: unknown[] = [];
-    const envelope = await encryptWith(
-      async (s, n, threshold) => {
+    const envelope = encryptWith(
+      (s, n, threshold) => {
         asked.push(s.id, n, threshold);
         // copies, since encryptWith zeroes the secret values it's given
         const draws: Draws = {

@@ -1,14 +1,12 @@
 import { concatBytes } from "@noble/hashes/utils";
 
 import { aeadDecrypt, aeadEncrypt } from "./aead";
-import { checkBytes } from "./bytes";
 import { contentKey } from "./hashes";
 import type { Suite } from "./suites";
 
 // SPEC.md, "Key check and content": the content is nonce ‖ tag ‖ ciphertext, under
-// contentKey(dk) with AD = header ‖ aad. Both directions zero the content key. They check the
-// caller's plaintext and aad here, where they're read: encrypt reads them only after an await,
-// so a check on entry would let a caller shrink the buffer after it.
+// contentKey(dk) with AD = header ‖ aad. Both directions zero the content key. encrypt passes
+// the plaintext and the aad, and combine the aad, as the copies each made when it checked them.
 
 /** The content that carries `plaintext`. */
 export function sealContent(
@@ -19,12 +17,10 @@ export function sealContent(
   aad: Uint8Array,
   plaintext: Uint8Array
 ): Uint8Array {
-  const plaintextBytes = checkBytes(plaintext, "plaintext");
-  const aadBytes = checkBytes(aad, "aad");
   const key = contentKey(dataKey);
   try {
-    const ad = concatBytes(header, aadBytes);
-    return concatBytes(nonce, aeadEncrypt(suite, key, nonce, ad, plaintextBytes));
+    const ad = concatBytes(header, aad);
+    return concatBytes(nonce, aeadEncrypt(suite, key, nonce, ad, plaintext));
   } finally {
     key.fill(0);
   }
@@ -38,10 +34,9 @@ export function openContent(
   aad: Uint8Array,
   content: Uint8Array
 ): Uint8Array | undefined {
-  const aadBytes = checkBytes(aad, "aad");
   const key = contentKey(dataKey);
   try {
-    const ad = concatBytes(header, aadBytes);
+    const ad = concatBytes(header, aad);
     const nonce = content.subarray(0, suite.nonceLength);
     try {
       return aeadDecrypt(suite, key, nonce, ad, content.subarray(suite.nonceLength));
