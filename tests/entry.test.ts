@@ -165,10 +165,31 @@ const HOLDERS = {
   ],
 } as const;
 
+// The ciphers, each with the suite ID that SPEC.md's table gives it on each curve. AES has a
+// case for each nonce length: browsers run it through noble, which copies a 12-byte nonce into
+// the counter and hashes a 16-byte one.
+const CIPHERS = [
+  {
+    cipher: "aes-256-gcm",
+    cipherConfig: { symmetricAlgorithm: "aes-256-gcm" },
+    suiteIds: { secp256k1: 0x01, x25519: 0x11, ed25519: 0x21 },
+  },
+  {
+    cipher: "aes-256-gcm and a 12-byte nonce",
+    cipherConfig: { symmetricAlgorithm: "aes-256-gcm", symmetricNonceLength: 12 },
+    suiteIds: { secp256k1: 0x02, x25519: 0x12, ed25519: 0x22 },
+  },
+  {
+    cipher: "xchacha20",
+    cipherConfig: { symmetricAlgorithm: "xchacha20" },
+    suiteIds: { secp256k1: 0x03, x25519: 0x13, ed25519: 0x23 },
+  },
+] as const;
+
 describe("the package entry", () => {
   for (const ellipticCurve of ["secp256k1", "x25519", "ed25519"] as const) {
-    for (const symmetricAlgorithm of ["aes-256-gcm", "xchacha20"] as const) {
-      it(`opens a 2-of-2 envelope on ${ellipticCurve} with ${symmetricAlgorithm}`, async () => {
+    for (const { cipher, cipherConfig, suiteIds } of CIPHERS) {
+      it(`opens a 2-of-2 envelope on ${ellipticCurve} with ${cipher}`, async () => {
         const holders = HOLDERS[ellipticCurve];
         const plaintext = new TextEncoder().encode("hello");
         const aad = new TextEncoder().encode("label");
@@ -176,11 +197,14 @@ describe("the package entry", () => {
           holders.map(([, pk]) => fromHex(pk)),
           2,
           plaintext,
-          { aad, config: { ellipticCurve, symmetricAlgorithm } }
+          { aad, config: { ellipticCurve, ...cipherConfig } }
         );
         const shares = holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
 
-        expect(combine(envelope, shares, { aad })).toEqual(plaintext);
+        expect({
+          suiteId: envelope[1],
+          opened: combine(envelope, shares, { aad }),
+        }).toEqual({ suiteId: suiteIds[ellipticCurve], opened: plaintext });
       });
     }
   }
@@ -543,15 +567,15 @@ describe("the package entry", () => {
     });
   });
 
-  for (const symmetricAlgorithm of ["aes-256-gcm", "xchacha20"] as const) {
+  for (const { cipher, cipherConfig } of CIPHERS) {
     const holders = HOLDERS.x25519;
     const recipients = () => holders.map(([, pk]) => fromHex(pk));
-    const config = { ellipticCurve: "x25519", symmetricAlgorithm } as const;
+    const config = { ellipticCurve: "x25519", ...cipherConfig } as const;
 
     const sharesOf = (envelope: Uint8Array) =>
       holders.map(([sk]) => decryptShare(fromHex(sk), envelope));
 
-    it(`seals and opens with views into resizable buffers, with ${symmetricAlgorithm}`, async () => {
+    it(`seals and opens with views into resizable buffers, with ${cipher}`, async () => {
       const plaintext = utf8("hello");
       const envelope = encrypt(recipients(), 2, resizableView(plaintext).view, {
         aad: resizableView(utf8("label")).view,
@@ -562,21 +586,21 @@ describe("the package entry", () => {
       expect(combine(envelope, sharesOf(envelope), { aad })).toEqual(plaintext);
     });
 
-    it(`encrypt rejects a plaintext that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+    it(`encrypt rejects a plaintext that isn't a readable Uint8Array with InvalidArgument, with ${cipher}`, async () => {
       const outcomes = await outcomesOf((plaintext) =>
         encrypt(recipients(), 2, plaintext, { config })
       );
       expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
     });
 
-    it(`encrypt rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+    it(`encrypt rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${cipher}`, async () => {
       const outcomes = await outcomesOf((aad) =>
         encrypt(recipients(), 2, utf8("hello"), { aad, config })
       );
       expect(outcomes).toEqual(ALL_INVALID_ARGUMENT);
     });
 
-    it(`combine rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+    it(`combine rejects an aad that isn't a readable Uint8Array with InvalidArgument, with ${cipher}`, async () => {
       const envelope = encrypt(recipients(), 2, utf8("hello"), {
         aad: utf8("hello"),
         config,
@@ -589,7 +613,7 @@ describe("the package entry", () => {
 
     // encrypt checks the plaintext and the aad before it reads the recipients, and combine
     // checks the aad before it reads the shares, so a getter there shrinks a checked buffer
-    it(`seals and opens the plaintext and aad it was called with when their buffers shrink during the call, with ${symmetricAlgorithm}`, async () => {
+    it(`seals and opens the plaintext and aad it was called with when their buffers shrink during the call, with ${cipher}`, async () => {
       // the items, with a getter at 1 that runs `change`
       const changingAt1 = (items: Uint8Array[], change: () => void) => {
         const out = [items[0]];
@@ -645,7 +669,7 @@ describe("the package entry", () => {
       });
     });
 
-    it(`decryptShare and combine reject an envelope that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+    it(`decryptShare and combine reject an envelope that isn't a readable Uint8Array with InvalidArgument, with ${cipher}`, async () => {
       const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const shares = sharesOf(envelope);
       const [secretKey] = holders[0];
@@ -661,7 +685,7 @@ describe("the package entry", () => {
       });
     });
 
-    it(`combine rejects a share that isn't a readable Uint8Array with InvalidArgument, with ${symmetricAlgorithm}`, async () => {
+    it(`combine rejects a share that isn't a readable Uint8Array with InvalidArgument, with ${cipher}`, async () => {
       const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const [share] = sharesOf(envelope);
 
@@ -671,7 +695,7 @@ describe("the package entry", () => {
 
     // combine reads each share at step 2, after it parses the envelope at step 1, so a getter
     // there changes the envelope's buffer during the call
-    it(`combine opens the envelope it was called with when its buffer changes during the call, with ${symmetricAlgorithm}`, async () => {
+    it(`combine opens the envelope it was called with when its buffer changes during the call, with ${cipher}`, async () => {
       const envelope = encrypt(recipients(), 2, utf8("hello"), { config });
       const shares = sharesOf(envelope);
       // what combine returns, decoded, or the code it throws, when reading the second share

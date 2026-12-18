@@ -16,7 +16,7 @@ import { type Draws, encryptWith } from "../src/encrypt";
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { type Curve, keyPair, keyPairs } from "./helpers/keys";
 import { outcomesWhileFlipping } from "./helpers/race";
-import { contentKey } from "./helpers/reference";
+import { contentKey, prkOf } from "./helpers/reference";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
 const PLAINTEXT = new TextEncoder().encode("secret");
@@ -634,6 +634,42 @@ describe("encryptWith", () => {
       // Two each: noble's hkdf zeroes the block it derives the key in before it returns a copy,
       // and sealContent zeroes that copy.
       sealed: ["returned", 2],
+      "a content nonce the cipher refuses": ["Error", 2],
+    });
+  });
+
+  // #31: the key check and the content key are each expanded from HKDF's PRK, which gives the
+  // content key as the data key does. The key check comes before the wraps, and the content
+  // key after them. Each PRK is computed first, since encryptWith zeroes the data key it's
+  // given.
+  it("zeroes the PRK of the key check and of the content key, whether it seals the envelope or not", async () => {
+    const valid = await drawn();
+    const failingWrap = await drawn();
+    Object.assign(failingWrap.wraps[2].ephemeral, {
+      encapsulate: () => {
+        throw new Error("no shared key");
+      },
+    });
+    const refusedNonce = await drawn();
+    const contentNonce = Array.from(refusedNonce.contentNonce) as unknown as Uint8Array;
+    const validPrk = prkOf(valid.dataKey);
+    const failingPrk = prkOf(failingWrap.dataKey);
+    const refusedPrk = prkOf(refusedNonce.dataKey);
+
+    expect({
+      sealed: copiesZeroedBy(validPrk, () =>
+        encryptWith(() => valid, recipients, 2, PLAINTEXT)
+      ),
+      "a wrap that fails": copiesZeroedBy(failingPrk, () =>
+        encryptWith(() => failingWrap, recipients, 2, PLAINTEXT)
+      ),
+      "a content nonce the cipher refuses": copiesZeroedBy(refusedPrk, () =>
+        encryptWith(() => ({ ...refusedNonce, contentNonce }), recipients, 2, PLAINTEXT)
+      ),
+    }).toEqual({
+      sealed: ["returned", 2],
+      // the key check's only
+      "a wrap that fails": ["Error", 1],
       "a content nonce the cipher refuses": ["Error", 2],
     });
   });

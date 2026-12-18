@@ -14,7 +14,7 @@ import {
 import { codeOf, thresholdErrorOf } from "./helpers/errors";
 import { keyPairs } from "./helpers/keys";
 import { outcomesWhileFlipping } from "./helpers/race";
-import { build, concat, contentKey } from "./helpers/reference";
+import { build, concat, contentKey, prkOf } from "./helpers/reference";
 import { SPEC_SUITES } from "./helpers/spec-suites";
 import { SLOW_TEST_TIMEOUT } from "./helpers/timeouts";
 
@@ -552,7 +552,7 @@ describe("combine zeroes its secrets", () => {
 
   // What combine does, and the bytes of each Uint8Array it zeroes with fill(0), as they were
   // just before. noble zeroes its hash buffers the same way, so a secret it hashed turns up
-  // inside longer arrays: the data key and the content key count only as whole arrays.
+  // inside longer arrays: the data key, the PRK and the content key count only as whole arrays.
   function zeroedBy(envelope: Uint8Array, shares: Uint8Array[], aad?: Uint8Array) {
     const zeroed: Uint8Array[] = [];
     const fill = Uint8Array.prototype.fill;
@@ -577,8 +577,8 @@ describe("combine zeroes its secrets", () => {
     return { outcome, zeroed };
   }
 
-  // the outcome, how many zeroed arrays are the data key and the content key, and whether a
-  // zeroed array ends with each share's Shamir share
+  // the outcome, how many zeroed arrays are the data key, the PRK that HKDF extracts from it
+  // (#31) and the content key, and whether a zeroed array ends with each share's Shamir share
   function seen(
     envelope: Uint8Array,
     shares: Uint8Array[],
@@ -586,10 +586,12 @@ describe("combine zeroes its secrets", () => {
     aad?: Uint8Array
   ) {
     const { outcome, zeroed } = zeroedBy(envelope, shares, aad);
+    const prk = prkOf(dataKey);
     const key = contentKey(dataKey);
     return {
       outcome,
       "data key": zeroed.filter((z) => sameBytes(z, dataKey)).length,
+      PRK: zeroed.filter((z) => sameBytes(z, prk)).length,
       "content key": zeroed.filter((z) => sameBytes(z, key)).length,
       "share copies": shares.map((share) =>
         zeroed.some(
@@ -599,7 +601,7 @@ describe("combine zeroes its secrets", () => {
     };
   }
 
-  it("zeroes the data key, the content key and its copies of the shares, whether it opens the envelope or not", async () => {
+  it("zeroes the data key, the PRK, the content key and its copies of the shares, whether it opens the envelope or not", async () => {
     const dataKey = new Uint8Array(32).fill(7);
     const valid = await builtWith(await split(dataKey, 3, 2), dataKey);
     const otherKey = new Uint8Array(32).fill(8);
@@ -628,29 +630,34 @@ describe("combine zeroes its secrets", () => {
       ),
     }).toEqual({
       // Two data keys: the first K shares' and the same key from swapping the third share in
-      // for the second. Two content keys: noble's hkdf zeroes the block it derives the key in
-      // before it returns a copy, and openContent zeroes that copy.
+      // for the second. Two PRKs: the key check's at step 10, and the content key's at step
+      // 12. Two content keys: noble's hkdf zeroes the block it derives the key in before it
+      // returns a copy, and openContent zeroes that copy.
       "opened, with a share after the first K": {
         outcome: "opened",
         "data key": 2,
+        PRK: 2,
         "content key": 2,
         "share copies": [true, true, true],
       },
       "the wrong aad, at step 12": {
         outcome: "DecryptionFailed",
         "data key": 1,
+        PRK: 2,
         "content key": 2,
         "share copies": [true, true],
       },
       "the wrong data key, at step 10": {
         outcome: "InconsistentShares",
         "data key": 1,
+        PRK: 1,
         "content key": 0,
         "share copies": [true, true],
       },
       "a share off the polynomial, at step 11": {
         outcome: "InconsistentShares",
         "data key": 1,
+        PRK: 1,
         "content key": 0,
         "share copies": [true, true, true],
       },
@@ -684,6 +691,7 @@ describe("combine zeroes its secrets", () => {
       "a share in a shrunk buffer, at step 2": {
         outcome: "InvalidArgument",
         "data key": 0,
+        PRK: 0,
         "content key": 0,
         "share copies": [true, false],
       },
@@ -691,18 +699,21 @@ describe("combine zeroes its secrets", () => {
       "a share of 68 bytes, at step 2's length check": {
         outcome: "MalformedShare",
         "data key": 0,
+        PRK: 0,
         "content key": 0,
         "share copies": [true, false],
       },
       "a share that doesn't match its commitment, at step 5": {
         outcome: "CommitmentMismatch",
         "data key": 0,
+        PRK: 0,
         "content key": 0,
         "share copies": [true, true],
       },
       "fewer than K shares, at step 7": {
         outcome: "NotEnoughShares",
         "data key": 0,
+        PRK: 0,
         "content key": 0,
         "share copies": [true],
       },

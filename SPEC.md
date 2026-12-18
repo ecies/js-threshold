@@ -245,7 +245,7 @@ In JavaScript, a byte string is a `Uint8Array` that noble's `isBytes` accepts: o
 5. **Encrypt the content** with `contentKey` and its nonce.
 6. **Return** `header ‖ nonce ‖ tag ‖ ciphertext`.
 
-On every path, success or failure, zero `dk`, the polynomials' other coefficients, `contentKey`, the shares, each wrap's `e` and `k`, and any copy of `plaintext`, as far as the platform allows. With the coefficients, any one share gives `dk`.
+On every path, success or failure, zero `dk`, the PRK that HKDF extracts from it for `keyCheck` and `contentKey`, the polynomials' other coefficients, `contentKey`, the shares, each wrap's `e` and `k`, and any copy of `plaintext`, as far as the platform allows. The PRK gives `contentKey` as `dk` does, since `info` is public. With the coefficients, any one share gives `dk`.
 
 ### Parsing an envelope
 
@@ -291,7 +291,7 @@ A share's position `p` is its place in the `shares` argument. Each step checks e
 12. **Decrypt the content** with `contentKey` and `AD = header ‖ aad`. If decryption fails: `DecryptionFailed`, because the `aad` is wrong or the envelope was altered.
 13. **Return** the plaintext.
 
-On every path from step 2 on, success or failure, zero `dk`, `contentKey` and the share copies from step 2, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
+On every path from step 2 on, success or failure, zero `dk`, the PRK that HKDF extracts from it for `keyCheck` and `contentKey`, `contentKey` and the share copies from step 2, as far as the platform allows. A wrong `aad` fails at step 12 with the real keys in memory.
 
 **Who causes each failure:**
 - Steps 8, 10 and 11 can't come from holders: every share already matched its commitment. Only the envelope's creator can cause them.
