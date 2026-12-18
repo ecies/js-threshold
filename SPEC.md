@@ -146,7 +146,7 @@ H + Ln + 16     rest     ciphertext
 
 ## Wrapped shares
 
-Each share is wrapped with eciesjs 0.5's ECIES, with one addition: the AEAD takes associated data that binds the wrapped share to its envelope.
+Each share is wrapped with eciesjs 0.5's ECIES. The AEAD takes associated data, which binds the wrapped share to its envelope.
 
 ```text
 wrapAD_i  = "ecies-threshold/v1/wrap" ‖ byte(i) ‖ prelude
@@ -184,7 +184,7 @@ The point encodings depend on the curve:
   - **A point outside the prime-order subgroup,** `[r]·B + T` with `T` of order 8, makes `Z` depend on how `s` was reduced. Reduced modulo the group order, as above, `s mod 8` depends on ⌊clamped / group order⌋, which is 3 to 7. So whether unwrapping succeeds reveals about 2 bits of the holder's secret scalar to anyone who can send them envelopes and see which open. An implementation that multiplies by the clamped scalar unreduced gets a different `Z` instead.
   - In the prime-order subgroup, both scalars give the same `Z`, and it reveals nothing.
 
-**Compatibility:** with empty associated data, this is exactly eciesjs 0.5's `encrypt`. Its [DETAILS.md](https://github.com/ecies/js/blob/master/DETAILS.md) predates the sender point and doesn't cover x25519 or ed25519, so the steps above are the reference.
+**Compatibility:** with empty associated data, this is exactly eciesjs 0.5's `encrypt`. From 0.5.2, `encrypt` and `decrypt` also take associated data, and with `wrapAD_i` there they wrap and unwrap a share as above. eciesjs's [DETAILS.md](https://github.com/ecies/js/blob/master/DETAILS.md) doesn't cover x25519 or ed25519, so the steps above are the reference.
 
 **Why the binding:** without `wrapAD_i`, an entry could be copied whole (fingerprint, commitment and wrapped share) into another envelope.
 
