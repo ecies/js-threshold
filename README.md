@@ -155,7 +155,7 @@ At the limit, 255 recipients with suite `0x01`, the overhead is 49,538 bytes.
 
 ## Runtimes
 
-Node 16 or later, Bun, Deno 2.7.10 or later, and browsers. CI runs the tests on Node 22, 24 and 26, Bun, Deno, Chromium, Firefox and WebKit, and checks that the package loads on Node 16.
+Node 16 or later, Bun, Deno 2.7.10 or later, and browsers. CI runs the tests on Node 22, 24 and 26, Bun and Deno, runs the public API's tests in Chromium, Firefox and WebKit, and checks that the package loads on Node 16.
 
 ## Specification and test vectors
 
