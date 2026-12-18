@@ -6,6 +6,7 @@ dist/
 .DS_Store
 
 # example
+bun.lock
 bun.lockb
 deno.lock
 
