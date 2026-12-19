@@ -1,7 +1,7 @@
 import { concatBytes, randomBytes } from "@noble/hashes/utils";
 import { PrivateKey, PublicKey } from "eciesjs";
 
-import { aeadDecrypt, aeadEncrypt } from "./aead";
+import { aeadOpen, aeadSeal } from "./aead";
 import { canonicalPublicKey } from "./keys";
 import { ephemeralKeyLength, type Suite } from "./suites";
 
@@ -48,8 +48,7 @@ export function wrapShare(
     );
     return concatBytes(
       ephemeral.publicKey.toBytes(suite.isEphemeralKeyCompressed),
-      draw.nonce,
-      aeadEncrypt(suite, key, draw.nonce, ad, share)
+      aeadSeal(suite, key, draw.nonce, ad, share)
     );
   } finally {
     key?.fill(0);
@@ -81,10 +80,8 @@ export function unwrapShare(
       ownKey,
       suite.isHkdfKeyCompressed
     );
-    const nonceEnd = keyLength + suite.nonceLength;
-    const nonce = wrapped.subarray(keyLength, nonceEnd);
     try {
-      return aeadDecrypt(suite, key, nonce, ad, wrapped.subarray(nonceEnd));
+      return aeadOpen(suite, key, ad, wrapped.subarray(keyLength));
     } catch {
       return undefined;
     }

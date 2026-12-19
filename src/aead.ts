@@ -1,38 +1,30 @@
 import { aes256gcm } from "@ecies/ciphers/aes";
 import { xchacha20 } from "@ecies/ciphers/chacha";
-import { concatBytes } from "@noble/hashes/utils";
+import { openPayload, sealPayload } from "@ecies/ciphers/payload";
 
-import { TAG_LENGTH } from "./consts";
 import type { Suite } from "./suites";
 
-function cipher(suite: Suite, key: Uint8Array, nonce: Uint8Array, ad: Uint8Array) {
-  const algorithm = suite.symmetricAlgorithm === "aes-256-gcm" ? aes256gcm : xchacha20;
-  return algorithm(key, nonce, ad);
+function cipher(suite: Suite) {
+  return suite.symmetricAlgorithm === "aes-256-gcm" ? aes256gcm : xchacha20;
 }
 
-/** Encrypts with the suite's cipher. Returns the tag, then the ciphertext, as SPEC.md lays them out. */
-export function aeadEncrypt(
+/** Encrypts with the suite's cipher. Returns nonce ‖ tag ‖ ciphertext, as SPEC.md lays them out. */
+export function aeadSeal(
   suite: Suite,
   key: Uint8Array,
   nonce: Uint8Array,
   ad: Uint8Array,
   plaintext: Uint8Array
 ): Uint8Array {
-  // @noble/ciphers puts the tag last
-  const sealed = cipher(suite, key, nonce, ad).encrypt(plaintext);
-  const tagOffset = sealed.length - TAG_LENGTH;
-  return concatBytes(sealed.subarray(tagOffset), sealed.subarray(0, tagOffset));
+  return sealPayload(cipher(suite), key, nonce, plaintext, ad);
 }
 
-/** Decrypts the tag and ciphertext. Throws if they don't authenticate. */
-export function aeadDecrypt(
+/** Decrypts nonce ‖ tag ‖ ciphertext. Throws if it doesn't authenticate. */
+export function aeadOpen(
   suite: Suite,
   key: Uint8Array,
-  nonce: Uint8Array,
   ad: Uint8Array,
-  tagAndCiphertext: Uint8Array
+  payload: Uint8Array
 ): Uint8Array {
-  const tag = tagAndCiphertext.subarray(0, TAG_LENGTH);
-  const ciphertext = tagAndCiphertext.subarray(TAG_LENGTH);
-  return cipher(suite, key, nonce, ad).decrypt(concatBytes(ciphertext, tag));
+  return openPayload(cipher(suite), key, suite.nonceLength, payload, ad);
 }

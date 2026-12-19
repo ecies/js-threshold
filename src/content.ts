@@ -1,6 +1,6 @@
 import { concatBytes } from "@noble/hashes/utils";
 
-import { aeadDecrypt, aeadEncrypt } from "./aead";
+import { aeadOpen, aeadSeal } from "./aead";
 import { contentKey } from "./hashes";
 import type { Suite } from "./suites";
 
@@ -20,7 +20,7 @@ export function sealContent(
   const key = contentKey(dataKey);
   try {
     const ad = concatBytes(header, aad);
-    return concatBytes(nonce, aeadEncrypt(suite, key, nonce, ad, plaintext));
+    return aeadSeal(suite, key, nonce, ad, plaintext);
   } finally {
     key.fill(0);
   }
@@ -37,9 +37,8 @@ export function openContent(
   const key = contentKey(dataKey);
   try {
     const ad = concatBytes(header, aad);
-    const nonce = content.subarray(0, suite.nonceLength);
     try {
-      return aeadDecrypt(suite, key, nonce, ad, content.subarray(suite.nonceLength));
+      return aeadOpen(suite, key, ad, content);
     } catch {
       return undefined;
     }
